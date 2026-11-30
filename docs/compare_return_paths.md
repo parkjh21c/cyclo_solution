@@ -45,6 +45,7 @@ The left return starts where REFINE_CUP leaves the arm: the fixed approach pose 
   - left gripper: `receiver_close` target
   - lift, head and attachments: scene values
 - **`--from-current`:** start from one snapshot of measured `joint_states` instead. Every joint must be fresh, and every non-gripper joint must be stopped.
+  With `--sequence left_return` it replaces the cup-shift grid with that one start (for example the menu 0 end pose). The placed `demo_place_cup` keeps its hand contacts allowed in the scene after menu 0; the tool removes that allowance in its local copy so the cup counts in validation and clearance.
 - **Start in collision:** if the start state is in collision, nothing is evaluated. The tool prints the contact pairs and exits with status 2.
 - **ompl/stomp requests** copy the single-arm `joint` branch of `moveit_goal.cpp`:
   - group: right arm

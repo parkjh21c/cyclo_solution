@@ -776,6 +776,27 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
       std::cout << "start=configured retreat_together targets\n";
     }
     starts.push_back({"retreat", 0, 0, scene, message, std::make_shared<moveit::core::RobotState>(start), ""});
+  } else if (options.from_current) {
+    // Menu 0 end: the placed cup stays in the world with hand contacts allowed; count them here.
+    ik_client = node->create_client<moveit_msgs::srv::GetPositionIK>("/compute_ik"); // lift_N vias
+    if (!ik_client->wait_for_service(10s)) throw std::runtime_error("/compute_ik unavailable");
+    Start s;
+    s.label = "current";
+    s.message = message;
+    s.scene = std::make_shared<planning_scene::PlanningScene>(model);
+    if (!s.scene->setPlanningSceneMsg(s.message)) throw std::runtime_error("Cannot load the planning scene");
+    if (s.scene->getWorld()->hasObject("demo_place_cup")) {
+      s.scene->getAllowedCollisionMatrixNonConst().removeEntry("demo_place_cup");
+      std::cout << "cup=scene demo_place_cup, allowed contacts removed for this check\n";
+    } else {
+      std::cout << "WARNING no demo_place_cup in the scene: cup clearance not checked\n";
+    }
+    auto state = s.scene->getCurrentState();
+    for (const auto & [name, value] : measured) state.setJointPositions(name, &value);
+    state.update();
+    s.state = std::make_shared<moveit::core::RobotState>(state);
+    starts.push_back(std::move(s));
+    std::cout << "start=measured joint_states snapshot\n";
   } else {
     ik_client = node->create_client<moveit_msgs::srv::GetPositionIK>("/compute_ik");
     if (!ik_client->wait_for_service(10s)) throw std::runtime_error("/compute_ik unavailable");
