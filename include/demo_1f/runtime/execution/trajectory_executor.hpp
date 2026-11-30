@@ -191,6 +191,8 @@ private:
       std::function<void(const typename Action::Result &)> on_success = {});
   bool settled(const std::shared_ptr<Operation> & op, bool check_target);
   double goal_tolerance(const std::string & joint, const Step & step) const;
+  // A stationary gripper within its goal tolerance; wait-only steps never count.
+  bool gripper_already_at_target(const Step & step) const;
   void publish_hold(const std::shared_ptr<Operation> & op);
   void publish_state();
   void set_operation(const std::shared_ptr<Operation> & op);

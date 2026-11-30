@@ -1809,6 +1809,21 @@ TEST_F(RosFixture, TopicDeliveryDoesNotCountAsReachingGripperTarget) {
   EXPECT_GE(requests.size(), 2u); // original trajectory plus the measured-position hold
 }
 
+TEST_F(RosFixture, GripperAlreadyAtTargetSucceedsWithoutSendingAGoal) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  auto step = config.motion_sequences.at("left_to_right").steps[1];
+  ASSERT_EQ(step.type, "gripper");
+  positions[config.arms.at(step.arm).gripper_joint] = step.target.front() + 0.003;
+  // Held for longer than the stop window: stationary, as a gripper left open on the robot.
+  until([] { return false; }, config.gripper_stop_window + 0.05, [&] { refresh(); });
+  ASSERT_TRUE(executor.start(step));
+  EXPECT_EQ(executor.result().state, ExecutionState::Succeeded);
+  executor.tick();
+  EXPECT_EQ(executor.result().state, ExecutionState::Succeeded);
+  EXPECT_TRUE(grippers.empty());
+}
+
 TEST_F(RosFixture, GripperWaitOnlySkipsClosureButWaitsForDuration) {
   TrajectoryExecutor executor(*node, config, *context);
   warmup(executor);

@@ -184,6 +184,16 @@ bool TrajectoryExecutor::refuse_for_side(const Step & step) {
   return true;
 }
 
+bool TrajectoryExecutor::gripper_already_at_target(const Step & step) const {
+  if (step.type != "gripper" || step.gripper_wait_only || step.target.size() != 1) return false;
+  const auto & name = config_.arms.at(step.arm).gripper_joint;
+  const auto state = context_.snapshot();
+  const auto it = state.joints.find(name);
+  std::string reason;
+  return it != state.joints.end() && context_.joint_stationary(name, it->second, reason) &&
+         std::abs(it->second.position - step.target.front()) <= goal_tolerance(name, step);
+}
+
 bool TrajectoryExecutor::start(const Step & step) {
   if (config_.smooth_motion && (step.type == "dual_joint" || step.type == "dual_joint_gripper" ||
                                    step.type == "joint_gripper")) {
@@ -207,6 +217,13 @@ bool TrajectoryExecutor::start(const Step & step) {
         ExecutionState::Failed, "INVALID_COMMAND", validation.empty() ? reason : validation};
     publish_state();
     return false;
+  }
+  if (gripper_already_at_target(step)) {
+    // Nothing to move: a gripper goal would still take its minimum duration.
+    op->result = {ExecutionState::Succeeded, "", "Gripper already at target; nothing sent"};
+    RCLCPP_INFO(node_.get_logger(), "Step %s skipped: gripper already at target", step.name.c_str());
+    publish_state();
+    return true;
   }
   op->side_linked = side_live();
   try {
