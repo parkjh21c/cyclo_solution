@@ -1,5 +1,6 @@
 #include "demo_1f/tasks/task_manager.hpp"
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace demo_1f {
@@ -25,6 +26,7 @@ TaskManager::TaskManager(rclcpp::Node & node,
         response->message = targets ? *targets : reason;
       });
 
+  load_head_poses();
   server_ = make_handover_server(action_name, false);
   prepare_server_ = make_handover_server("/prepare_handover", true);
   if (!cup_motions_.empty()) {
@@ -37,16 +39,26 @@ TaskManager::TaskManager(rclcpp::Node & node,
   publish_status();
 }
 
-std::string TaskManager::head_pose_for_task(const std::string & task) {
-  if (task == "PICK_DYNAMIXEL" || task == "POUR_CUP" || task == "/pour_cup") {
-    return "look_right";
+void TaskManager::load_head_poses() {
+  const std::string prefix = "demo.head_poses.";
+  for (const auto & entry : node_.get_node_parameters_interface()->get_parameter_overrides()) {
+    const auto & name = entry.first;
+    if (name.rfind(prefix, 0) != 0) continue;
+    const auto pose = name.substr(prefix.size());
+    for (const auto & task : node_.declare_parameter(name, std::vector<std::string>{})) {
+      if (!head_poses_.emplace(task, pose).second) {
+        throw std::invalid_argument("demo.head_poses lists " + task + " under two poses");
+      }
+    }
   }
-  if (task == "APPROACH_CUP" || task == "REFINE_CUP" || task == "PICK_CUP" ||
-      task == "PLACE_CUP" || task == "/approach_cup" || task == "/refine_cup" ||
-      task == "/pick_cup" || task == "/place_cup") {
-    return "look_left";
+  if (head_poses_.empty()) {
+    RCLCPP_WARN(node_.get_logger(), "demo.head_poses is empty: the head stays at look_middle");
   }
-  return "look_middle";
+}
+
+std::string TaskManager::head_pose_for_task(const std::string & task) const {
+  const auto found = head_poses_.find(task);
+  return found == head_poses_.end() ? "look_middle" : found->second;
 }
 
 void TaskManager::command_head(const std::string & task) {

@@ -252,7 +252,12 @@ protected:
         rclcpp::Parameter("demo.prepare_pick_during_refine", prepare),
         rclcpp::Parameter("demo.independent_return", independent),
         rclcpp::Parameter("demo.left_return_after_refine", left_return),
-        rclcpp::Parameter("approach.place_return_sequence", place_sequence)};
+        rclcpp::Parameter("approach.place_return_sequence", place_sequence),
+        rclcpp::Parameter("demo.head_poses.look_right",
+            std::vector<std::string>{"PICK_DYNAMIXEL", "POUR_CUP", "/pour_cup"}),
+        rclcpp::Parameter("demo.head_poses.look_left",
+            std::vector<std::string>{"APPROACH_CUP", "REFINE_CUP", "PICK_CUP", "PLACE_CUP",
+                "/approach_cup", "/refine_cup", "/pick_cup", "/place_cup"})};
     if (max_rounds > 0) overrides.emplace_back("demo.max_cell_rounds", max_rounds);
     node = std::make_shared<rclcpp::Node>("demo_task_test",
         rclcpp::NodeOptions().parameter_overrides(overrides));

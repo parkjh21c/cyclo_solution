@@ -42,7 +42,9 @@ private:
   using DemoHandle = rclcpp_action::ServerGoalHandle<DemoAction>;
   using PickAction = ffw_vision_msgs::action::PickDynamixel;
   using PickHandle = rclcpp_action::ClientGoalHandle<PickAction>;
-  static std::string head_pose_for_task(const std::string & task);
+  void load_head_poses(); // demo.head_poses.<pose>: [tasks]; unlisted tasks look middle.
+  std::string head_pose_for_task(const std::string & task) const;
+  std::map<std::string, std::string> head_poses_; // task -> pose
   void command_head(const std::string & task); // Never waits; skips the pose sent last.
   void cancel_head();                           // Request only; the head pose becomes unknown.
   HeadCommandPort * head_{nullptr};
