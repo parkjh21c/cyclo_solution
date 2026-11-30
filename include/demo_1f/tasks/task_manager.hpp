@@ -103,6 +103,7 @@ private:
     bool hold_requested{false}, holding{false}, held_at_entry{false};
     bool release_wanted{false}, release_sent{false}, release_response_received{false};
     bool release_timed_out{false};
+    bool handover_prepared{false}; // LIFT feedback asked for the handover's first bundle.
     std::string phase{"PICK_STARTING"}, release_error;
     std_srvs::srv::Trigger::Response::SharedPtr release_response;
     rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture release_future;

@@ -34,11 +34,15 @@ bool TrajectoryExecutor::start_sequence(const std::vector<Step> & steps) {
   const auto previous = result().state;
   if (previous == ExecutionState::Running || previous == ExecutionState::Cancelling ||
       previous == ExecutionState::StopUnconfirmed) {
+    drop_prepared("executor busy");
     return false;
   }
   Step probe; // Both controllers or the coordinated group.
   probe.type = "dual_joint";
-  if (refuse_for_side(probe)) return false;
+  if (refuse_for_side(probe)) {
+    drop_prepared("side arm busy");
+    return false;
+  }
   auto op = std::make_shared<Operation>();
   set_operation(op);
   MotionSequence sequence;
@@ -57,6 +61,7 @@ bool TrajectoryExecutor::start_sequence(const std::vector<Step> & steps) {
     }
   }
   if (!config_.smooth_motion || !robot_model_ || !reason.empty() || !context_.ready(reason)) {
+    drop_prepared("start refused");
     op->result = {ExecutionState::Failed,
         "INVALID_COMMAND",
         reason.empty() ? "Continuous motion is not configured" : reason};
@@ -70,8 +75,15 @@ bool TrajectoryExecutor::start_sequence(const std::vector<Step> & steps) {
     op->step.timeout += step.timeout;
   }
   op->result.phase = steps.front().name;
+  std::string why;
+  double start_error = 0;
+  const auto ahead = take_prepared(steps, why, start_error); // Null: plan here as before.
   try {
-    request_scene(op, false);
+    if (ahead) {
+      verify_prepared(op, ahead, start_error);
+    } else {
+      request_scene(op, false);
+    }
   } catch (const std::exception & error) {
     op->result = {ExecutionState::Failed, "SCENE_UNAVAILABLE", error.what()};
   }
@@ -138,6 +150,7 @@ bool TrajectoryExecutor::retry_line_bundle(
 }
 
 bool TrajectoryExecutor::start_paired(const Step & pose, const std::vector<Step> & other_arm) {
+  drop_prepared("another motion started");
   const auto previous = result().state;
   if (previous == ExecutionState::Running || previous == ExecutionState::Cancelling ||
       previous == ExecutionState::StopUnconfirmed) {
@@ -251,7 +264,8 @@ void TrajectoryExecutor::request_scene(
   scene_client_->async_send_request(request,
       [this, op, prepare_execution](
           rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedFuture future) {
-        if (operation_ != op || op->cancel_requested ||
+        // An ahead (prepare_sequence) operation runs here too while it is still prepared_.
+        if ((operation_ != op && prepared_ != op) || op->cancel_requested ||
             op->result.state != ExecutionState::Running) {
           return;
         }
@@ -266,8 +280,15 @@ void TrajectoryExecutor::request_scene(
             return;
           }
           if (prepare_execution) {
+            if (op->ahead && scene_fingerprint(scene) != op->scene_fingerprint) {
+              throw std::runtime_error("planning scene changed during preparation");
+            }
             prepare_path(op, scene);
             return;
+          }
+          if (op->ahead) {
+            op->scene_fingerprint = scene_fingerprint(scene);
+            op->expected_start = expected_start(*op);
           }
           op->planned_start = scene.robot_state;
           op->planning_scene = scene_template_->diff();
@@ -283,12 +304,14 @@ void TrajectoryExecutor::request_scene(
             auto controlled = arm.joints;
             controlled.push_back(arm.gripper_joint);
             for (const auto & name : controlled) {
+              const double position =
+                  op->ahead ? op->expected_start.at(name) : snapshot.joints.at(name).position;
               const auto found = std::find(joints.name.begin(), joints.name.end(), name);
               if (found == joints.name.end()) {
                 joints.name.push_back(name);
-                joints.position.push_back(snapshot.joints.at(name).position);
+                joints.position.push_back(position);
               } else {
-                joints.position.at(found - joints.name.begin()) = snapshot.joints.at(name).position;
+                joints.position.at(found - joints.name.begin()) = position;
               }
             }
           }
@@ -363,7 +386,8 @@ void TrajectoryExecutor::prepare_path(
     auto controlled = arm.joints;
     controlled.push_back(arm.gripper_joint);
     for (const auto & name : controlled) {
-      op->preparation_positions[name] = snapshot.joints.at(name).position;
+      op->preparation_positions[name] =
+          op->ahead ? op->expected_start.at(name) : snapshot.joints.at(name).position;
     }
   }
   if (gripper) {

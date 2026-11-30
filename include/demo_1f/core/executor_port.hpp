@@ -16,6 +16,14 @@ public:
     return false;
   }
 
+  // Prepares a start_sequence() path from a predicted start; false: not started (nothing changes).
+  virtual bool prepare_sequence(
+      const std::vector<Step> &, const std::map<std::string, double> &) {
+    return false;
+  }
+
+  virtual void discard_prepared() {}
+
   // One arm's pose step with the other arm's joint steps as one combined path (false: none).
   virtual bool start_paired(const Step &, const std::vector<Step> &) {
     return false;

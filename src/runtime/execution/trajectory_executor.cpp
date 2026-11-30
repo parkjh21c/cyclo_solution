@@ -199,6 +199,7 @@ bool TrajectoryExecutor::start(const Step & step) {
                                    step.type == "joint_gripper")) {
     return start_sequence({step});
   }
+  drop_prepared("another step started");
   const auto previous = result().state;
   if (previous == ExecutionState::Running || previous == ExecutionState::Cancelling ||
       previous == ExecutionState::StopUnconfirmed) {
@@ -255,6 +256,7 @@ void TrajectoryExecutor::begin_main(const std::shared_ptr<Operation> & op) {
 }
 
 void TrajectoryExecutor::cancel(const std::string & code, const std::string & reason) {
+  drop_prepared("cancelled");
   cancel_main(code, reason); // The side stops only through cancel_side().
 }
 

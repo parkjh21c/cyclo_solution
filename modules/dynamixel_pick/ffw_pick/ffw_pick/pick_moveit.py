@@ -1066,7 +1066,10 @@ def _main(argv, hooks, resources):
         end = traj.joint_trajectory.points[-1].time_from_start
         seconds = end.sec + end.nanosec * 1e-9
         if hooks:
-            hooks.phase(label.upper().replace(' ', '_'), f'{seconds:.1f} s')
+            # The planned end lets TaskManager prepare the next stage during this motion.
+            last = traj.joint_trajectory.points[-1].positions
+            hooks.phase(label.upper().replace(' ', '_'), f'{seconds:.1f} s',
+                        traj.joint_trajectory.joint_names, last)
         print(f'{label} ({seconds:.1f} s)')
         result = action_result(execute, ExecuteTrajectory.Goal(trajectory=traj), seconds + 10.0,
                                label)

@@ -14,3 +14,6 @@ string message
 ---
 string phase
 string detail
+# Planned end of the motion this phase starts (empty when unknown).
+string[] end_joint_names
+float64[] end_positions

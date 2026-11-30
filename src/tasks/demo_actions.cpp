@@ -181,6 +181,7 @@ void TaskManager::setup_demo_server() {
 
 void TaskManager::cancel_demo_motion() {
   cancel_pick();
+  motion_.discard_prepared();
   if (demo_stage_ == "HANDOVER") motion_.cancel();
   if ((demo_stage_ == "INITIALIZE_ROBOT" || demo_stage_ == "RETURN_INITIAL") && initial_motion_)
     initial_motion_->cancel();
@@ -376,6 +377,18 @@ void TaskManager::on_pick_feedback(const PickRequest & request,
   request->phase = feedback->phase;
   if (request == pick_ && request->id.run == demo_run_id_ && demo_goal_ &&
       !request->early && !request->cancel_wanted) demo_detail_ = feedback->detail;
+  // The lift's planned end is where HANDOVER starts: prepare its first bundle meanwhile.
+  const auto & names = feedback->end_joint_names;
+  if (request == pick_ && request->owned && !request->handover_prepared &&
+      request->id.run == demo_run_id_ && demo_goal_ && demo_stage_ == "PICK_DYNAMIXEL" &&
+      !demo_pick_only_ && !demo_initial_only_ && !demo_cancel_requested_ && !demo_faulted_ &&
+      !request->cancel_wanted && feedback->phase == "LIFT" && !names.empty() &&
+      names.size() == feedback->end_positions.size()) {
+    request->handover_prepared = true;
+    std::map<std::string, double> start;
+    for (size_t i = 0; i < names.size(); ++i) start[names[i]] = feedback->end_positions[i];
+    motion_.prepare("right_to_left", start);
+  }
 }
 
 void TaskManager::on_pick_result(const PickRequest & request, const PickHandle::WrappedResult & result) {
@@ -393,6 +406,7 @@ void TaskManager::on_pick_result(const PickRequest & request, const PickHandle::
     if (result.code != rclcpp_action::ResultCode::SUCCEEDED) request->result->success = false;
   }
   if (!request->result->stop_confirmed) demo_faulted_ = true;
+  if (request->handover_prepared && !request->result->success) motion_.discard_prepared();
 }
 
 void TaskManager::cancel_pick(const PickRequest & request) {
@@ -508,6 +522,7 @@ void TaskManager::finish_demo(bool success, const std::string & code,
 void TaskManager::finish_demo_now(bool success, const std::string & code,
     const std::string & detail, bool resumable) {
   if (!demo_goal_) return;
+  motion_.discard_prepared(); // Nothing follows the last stage.
   demo_finish_.reset();
   demo_resumable_ = resumable && !demo_faulted_ && !demo_cancel_requested_;
   auto result = std::make_shared<DemoAction::Result>();

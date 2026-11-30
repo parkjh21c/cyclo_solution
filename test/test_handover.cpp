@@ -305,8 +305,17 @@ public:
     return current;
   }
 
+  bool prepare_sequence(const std::vector<Step> & sequence,
+      const std::map<std::string, double> & start) override {
+    prepared.push_back(sequence);
+    prepared_start = start;
+    return true;
+  }
+
   ExecutionResult current;
   std::vector<Step> steps;
+  std::vector<std::vector<Step>> prepared;
+  std::map<std::string, double> prepared_start;
   int cancel_count{0};
   int continuous_starts{0};
 };
@@ -623,6 +632,30 @@ TEST_F(ContextFixture, ContinuousApproachKeepsTransferBarrierAndCorrectNextStep)
   motion.tick();
   ASSERT_EQ(executor.steps.size(), 3u);
   EXPECT_EQ(executor.steps.back().name, "receiver_close");
+}
+
+TEST_F(ContextFixture, HandoverPreparesTheFirstBundleStartWouldSend) {
+  configure_five_step_sequences(config);
+  config.smooth_motion = true;
+  config.motion_sequences.at("right_to_left").steps[0].blend_with_next = true;
+  FakeExecutor executor;
+  HandoverMotion motion(config, *context, executor);
+  EXPECT_FALSE(motion.prepare("sideways", {}));
+  ASSERT_TRUE(motion.prepare("right_to_left", {{"right_joint0", .4}}));
+  ASSERT_EQ(executor.prepared.size(), 1u);
+  ASSERT_EQ(executor.prepared[0].size(), 2u);
+  EXPECT_EQ(executor.prepared[0][0].name, "face_each_other");
+  EXPECT_EQ(executor.prepared[0][1].name, "open_approach");
+  EXPECT_EQ(executor.prepared_start, (std::map<std::string, double>{{"right_joint0", .4}}));
+  EXPECT_EQ(executor.continuous_starts, 0); // Nothing started.
+  std::string reason;
+  ASSERT_TRUE(motion.start("right_to_left", reason)) << reason;
+  motion.tick();
+  ASSERT_EQ(executor.continuous_starts, 1); // start() sends the same bundle as before.
+  ASSERT_EQ(executor.steps.size(), 2u);
+  EXPECT_EQ(executor.steps[1].name, "open_approach");
+  EXPECT_FALSE(motion.prepare("right_to_left", {})); // Not while running.
+  EXPECT_EQ(executor.prepared.size(), 1u);
 }
 
 TEST_F(ContextFixture, FailedContinuousApproachCannotCloseOrRelease) {
@@ -2521,6 +2554,137 @@ TEST_F(JointLineFixture, GripperLineCarriesTheReceiverGripperAndSkipsMoveGroup) 
   EXPECT_NEAR(path.points.front().positions.at(index), .2, 1e-6);
   EXPECT_NEAR(path.points.back().positions.at(index), 0.0, 1e-6); // gripper_target
   EXPECT_NEAR(positions.at(config.arms.at("right").gripper_joint), 0.0, 1e-6);
+}
+
+// prepare_sequence: two scene reads per preparation, one more to verify it at start_sequence.
+class PreparedAheadFixture : public JointLineFixture {
+protected:
+  // Prepares bundle(false, .1) and ticks until its validation has surely finished.
+  void prepare(TrajectoryExecutor & executor, const std::map<std::string, double> & start) {
+    base = scene_requests;
+    ASSERT_TRUE(executor.prepare_sequence(bundle(false, .1), start));
+    ASSERT_TRUE(until([&] { return scene_requests >= base + 2; }, 2., [&] { executor.tick(); }));
+    until([] { return false; }, .5, [&] { executor.tick(); });
+    EXPECT_EQ(scene_requests - base, 2u);
+    EXPECT_TRUE(execution_goals.empty()); // Prepared only.
+  }
+  // A world object far from both arms: changes the scene, not the path.
+  static moveit_msgs::msg::CollisionObject far_object() {
+    moveit_msgs::msg::CollisionObject far;
+    far.id = "far_box";
+    far.header.frame_id = "base_link";
+    far.operation = far.ADD;
+    shape_msgs::msg::SolidPrimitive box;
+    box.type = box.BOX;
+    box.dimensions = {.05, .05, .05};
+    geometry_msgs::msg::Pose pose;
+    pose.position.x = 5;
+    pose.orientation.w = 1;
+    far.primitives.push_back(box);
+    far.primitive_poses.push_back(pose);
+    return far;
+  }
+  void add_far_object() {
+    transform_scene = [](moveit_msgs::msg::PlanningScene & scene) {
+      scene.world.collision_objects.push_back(far_object());
+    };
+  }
+  size_t base{0};
+};
+
+TEST_F(PreparedAheadFixture, MatchingPreparationIsUsedWithoutPreparingAgain) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  prepare(executor, {{"right_joint1", 0.0}}); // The measured value: the prediction holds.
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .1)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 3u); // Verify read only; a fresh preparation needs two.
+  EXPECT_TRUE(move_goals.empty());
+  ASSERT_EQ(execution_goals.size(), 1u);
+  EXPECT_NEAR(positions.at("left_joint0"), .1, 1e-6);
+}
+
+TEST_F(PreparedAheadFixture, WrongPredictedStartFallsBackToTheMeasuredStart) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  prepare(executor, {{"right_joint1", .05}}); // Beyond continuous_start_tolerance (0.01).
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .1)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 4u); // Prepared again from the start.
+  ASSERT_EQ(execution_goals.size(), 1u);
+  const auto & path = execution_goals[0].trajectory.joint_trajectory;
+  const auto joint = std::find(path.joint_names.begin(), path.joint_names.end(), "right_joint1");
+  ASSERT_NE(joint, path.joint_names.end());
+  EXPECT_NEAR(path.points.front().positions.at(joint - path.joint_names.begin()), 0.0, 1e-9);
+}
+
+TEST_F(PreparedAheadFixture, SceneChangedAfterPreparationFallsBack) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  prepare(executor, {});
+  add_far_object();
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .1)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 5u); // Verify read saw the object, then two fresh reads.
+  ASSERT_EQ(execution_goals.size(), 1u);
+}
+
+TEST_F(PreparedAheadFixture, SceneChangedDuringPreparationIsNeverUsed) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  base = scene_requests;
+  transform_scene = [this](moveit_msgs::msg::PlanningScene & scene) {
+    // Only the read that validates the ahead path.
+    if (scene_requests - base == 2) scene.world.collision_objects.push_back(far_object());
+  };
+  ASSERT_TRUE(executor.prepare_sequence(bundle(false, .1), {}));
+  ASSERT_TRUE(until([&] { return scene_requests >= base + 2; }, 2., [&] { executor.tick(); }));
+  until([] { return false; }, .3, [&] { executor.tick(); });
+  transform_scene = {};
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .1)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 4u); // No verify read: the preparation had failed.
+}
+
+TEST_F(PreparedAheadFixture, OtherStepsDiscardThePreparation) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  prepare(executor, {});
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .15)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 4u);
+  EXPECT_NEAR(positions.at("left_joint0"), .15, 1e-6);
+  // Taken or discarded once: the same steps later prepare from the start.
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .1)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 6u);
+}
+
+TEST_F(PreparedAheadFixture, DiscardWhilePreparingNeitherBlocksNorCrashes) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  base = scene_requests;
+  ASSERT_TRUE(executor.prepare_sequence(bundle(false, .1), {}));
+  executor.discard_prepared(); // Scene read still pending.
+  ASSERT_TRUE(executor.prepare_sequence(bundle(false, .1), {}));
+  ASSERT_TRUE(until([&] { return scene_requests >= base + 3; }, 2.)); // Without collecting it.
+  executor.discard_prepared(); // Validation may still run: retired, not destroyed.
+  ASSERT_TRUE(executor.start_sequence(bundle(false, .1)));
+  EXPECT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  EXPECT_EQ(scene_requests - base, 5u);
+  ASSERT_EQ(execution_goals.size(), 1u);
+}
+
+TEST_F(PreparedAheadFixture, OnlyJointLineCoordinatedStepsArePrepared) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  auto steps = bundle(false, .1);
+  steps[1].joint_line = false; // Would need a MoveIt goal.
+  base = scene_requests;
+  EXPECT_FALSE(executor.prepare_sequence(steps, {}));
+  until([] { return false; }, .1);
+  EXPECT_EQ(scene_requests, base);
+  EXPECT_TRUE(move_goals.empty());
 }
 
 TEST_F(JointLineFixture, CollidingLinesReplanTheWholeBundleOnceWithOmplBeforeMotion) {

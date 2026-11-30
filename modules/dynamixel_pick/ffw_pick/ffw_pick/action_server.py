@@ -49,8 +49,10 @@ class PickRun:
             self.released.set()
             return True
 
-    def phase(self, name, detail):
-        self.handle.publish_feedback(PickDynamixel.Feedback(phase=name, detail=detail))
+    def phase(self, name, detail, end_names=(), end_positions=()):
+        self.handle.publish_feedback(PickDynamixel.Feedback(
+            phase=name, detail=detail, end_joint_names=list(end_names),
+            end_positions=[float(value) for value in end_positions]))
 
 
 class PickServer(Node):

@@ -27,6 +27,20 @@ bool SequenceMotion::start(const MotionSequence & sequence, std::string & reason
   return true;
 }
 
+bool SequenceMotion::prepare_first(
+    const MotionSequence & sequence, const std::map<std::string, double> & start) {
+  if (running() || sequence.steps.empty()) return false;
+  std::vector<Step> steps{sequence.steps.front()}; // Bundled as tick() bundles it.
+  while (steps.back().blend_with_next && steps.size() < sequence.steps.size()) {
+    steps.push_back(sequence.steps[steps.size()]);
+  }
+  return executor_.prepare_sequence(steps, start);
+}
+
+void SequenceMotion::discard_prepared() {
+  executor_.discard_prepared();
+}
+
 void SequenceMotion::fail(const std::string & code, const std::string & detail) {
   result_.state = code == "STOP_UNCONFIRMED" ? "FAULT" : "FAILED";
   result_.code = code;

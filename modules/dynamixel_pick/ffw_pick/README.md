@@ -25,6 +25,13 @@ ros2 run ffw_pick pick_moveit --check-state                        # move_group 
 - 장면: `ffw_grasp` 가 잰 바구니(바닥 + 기울어진 벽 4)·탁자 + 손끝에 손가락 연장 상자. 손가락-벽 충돌도 검사(`--allow-finger-walls` 로 허용)
 - 로봇 모델은 `/robot_description` 에서 받는다(`--urdf 파일` 로 대신). 관절 속도 한계도 여기서(URDF 4.8 rad/s)
 
+## 액션 `/dynamixel_pick/execute` (`action_server`, TaskManager 전용)
+
+- goal: `execute`, `move_to_observe`, `hold_before_motion`(첫 동작 전 `/dynamixel_pick/release` 까지 대기, feedback `PICK_HOLD`)
+- feedback: `phase`, `detail`, `end_joint_names`·`end_positions`(그 phase 가 시작하는 궤적의 마지막 점, 모르면 비어 있음).
+  궤적 실행 phase(`LIFT` 등)에 채워지고, TaskManager 는 `LIFT` 의 값으로 핸드오버 첫 구간을 미리 준비한다
+- result: `success`, `holding`(검증 안 함, 항상 false), `motion_started`, `stop_confirmed`, `retryable`, `error_code`, `message`
+
 ## 설정 파일
 
 | 파일 | 내용 | 옵션 |

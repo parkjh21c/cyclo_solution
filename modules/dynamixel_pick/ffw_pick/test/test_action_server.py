@@ -85,6 +85,33 @@ class TestPickAction(unittest.TestCase):
             self.assertFalse(result.motion_started)
             self.assertTrue(result.stop_confirmed)
 
+    def test_phase_feedback_carries_the_planned_end_only_when_given(self):
+        received, done = [], threading.Event()
+
+        def engine(args, hooks):
+            deadline = time.monotonic() + 2
+            while not done.wait(.02) and time.monotonic() < deadline:  # until the client sees both
+                hooks.phase('PICK_PLAN', 'plain')
+                hooks.phase('LIFT', '1.9 s', ['r1', 'r2'], (0.5, -1))
+            return 0
+
+        def on_feedback(message):
+            received.append(message.feedback)
+            if {item.phase for item in received} >= {'PICK_PLAN', 'LIFT'}:
+                done.set()
+        with patch('ffw_pick.pick_moveit.main', engine):
+            goal = self.wait(self.client.send_goal_async(
+                PickDynamixel.Goal(execute=True), feedback_callback=on_feedback))
+            self.wait(goal.get_result_async())
+        self.assertTrue(done.is_set())
+        plain = next(item for item in received if item.phase == 'PICK_PLAN')
+        self.assertEqual(list(plain.end_joint_names), [])
+        self.assertEqual(list(plain.end_positions), [])
+        lift = next(item for item in received if item.phase == 'LIFT')
+        self.assertEqual(lift.detail, '1.9 s')
+        self.assertEqual(list(lift.end_joint_names), ['r1', 'r2'])
+        self.assertEqual(list(lift.end_positions), [0.5, -1.0])
+
     def test_repeated_requests_share_resources_but_reset_run_state_after_failure(self):
         runs = []
 

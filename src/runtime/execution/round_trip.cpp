@@ -31,6 +31,7 @@ SmoothPath exact_path(const moveit_msgs::msg::RobotTrajectory & trajectory) {
 
 bool TrajectoryExecutor::start_round_trip(
     const Step & tilt, const Step & hold, const Step & untilt) {
+  drop_prepared("another motion started");
   const auto previous = result().state;
   if (previous == ExecutionState::Running || previous == ExecutionState::Cancelling ||
       previous == ExecutionState::StopUnconfirmed) return false;

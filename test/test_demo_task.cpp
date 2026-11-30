@@ -67,6 +67,18 @@ public:
     state = {ExecutionState::Cancelled, code, detail};
   }
   ExecutionResult result() const override { return state; }
+  std::vector<std::vector<std::string>> prepared; // Step names of each prepare_sequence().
+  std::vector<std::map<std::string, double>> prepared_starts;
+  int discards = 0;
+  bool prepare_sequence(const std::vector<Step> & steps,
+      const std::map<std::string, double> & start) override {
+    std::vector<std::string> names;
+    for (const auto & step : steps) names.push_back(step.name);
+    prepared.push_back(names);
+    prepared_starts.push_back(start);
+    return true;
+  }
+  void discard_prepared() override { ++discards; }
 };
 // Records head goals; a sent goal never reports completion, like a stalled controller.
 class Head : public HeadCommandPort {
@@ -440,6 +452,15 @@ protected:
     wait(accepted);
     return accepted.get();
   }
+  // True once the stalled current pick has its goal response.
+  bool stalled_pick() {
+    for (int i = 0; i < 500; ++i) {
+      const auto request = TaskManagerTestAccess::current(*manager);
+      if (pending_pick && request && request->handle) return true;
+      pump();
+    }
+    return false;
+  }
   void TearDown() override {
     loop.remove_node(node);
     if (separate_backend) backend_loop.remove_node(backend_node);
@@ -752,6 +773,82 @@ TEST_F(DemoTest, PickOnlyCanContinueWithHandover) {
   EXPECT_EQ(head.commands,
       (std::vector<std::string>{"look_right", "look_middle", "look_left", "look_right",
           "look_left", "look_middle", "look_right", "look_middle", "look_left"}));
+}
+
+std::shared_ptr<Pick::Feedback> pick_feedback(
+    const std::string & phase, std::vector<std::string> names = {}, std::vector<double> ends = {}) {
+  auto feedback = std::make_shared<Pick::Feedback>();
+  feedback->phase = phase;
+  feedback->end_joint_names = names;
+  feedback->end_positions = ends;
+  return feedback;
+}
+
+TEST_F(DemoTest, LiftFeedbackPreparesTheHandoverFirstBundleOnce) {
+  stall_pick = true;
+  auto goal = send(); ASSERT_TRUE(goal);
+  ASSERT_TRUE(stalled_pick());
+  const auto current = TaskManagerTestAccess::current(*manager);
+  TaskManagerTestAccess::feedback(*manager, current, pick_feedback("LIFT")); // No planned end.
+  TaskManagerTestAccess::feedback(*manager, current,
+      pick_feedback("APPROACH_1/1", {"right_joint"}, {.2}));
+  EXPECT_TRUE(executor.prepared.empty());
+  for (int i = 0; i < 2; ++i) {
+    TaskManagerTestAccess::feedback(*manager, current,
+        pick_feedback("LIFT", {"right_joint"}, {.3}));
+  }
+  ASSERT_EQ(executor.prepared.size(), 1u);
+  EXPECT_EQ(executor.prepared[0], (std::vector<std::string>{"handover_test"}));
+  EXPECT_EQ(executor.prepared_starts[0], (std::map<std::string, double>{{"right_joint", .3}}));
+  stall_pick = false;
+  ++cell_picks; // This stalled pick took the cell.
+  auto picked = std::make_shared<Pick::Result>();
+  picked->success = picked->stop_confirmed = true;
+  pending_pick->succeed(picked);
+  pending_pick.reset();
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  EXPECT_EQ(executor.prepared.size(), 1u);
+  EXPECT_EQ(executor.executed,
+      (std::vector<std::string>{"initial_test", "handover_test", "initial_test"}));
+}
+
+TEST_F(DemoTest, PickOnlyNeverPreparesTheHandover) {
+  stall_pick = true;
+  auto goal = send("pick"); ASSERT_TRUE(goal);
+  ASSERT_TRUE(stalled_pick());
+  TaskManagerTestAccess::feedback(*manager, TaskManagerTestAccess::current(*manager),
+      pick_feedback("LIFT", {"right_joint"}, {.3}));
+  EXPECT_TRUE(executor.prepared.empty());
+  auto picked = std::make_shared<Pick::Result>();
+  picked->success = picked->stop_confirmed = true;
+  pending_pick->succeed(picked);
+  pending_pick.reset();
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  EXPECT_TRUE(executor.prepared.empty());
+}
+
+TEST_F(DemoTest, FailedPickAfterLiftDiscardsThePreparedHandover) {
+  stall_pick = true;
+  auto goal = send(); ASSERT_TRUE(goal);
+  ASSERT_TRUE(stalled_pick());
+  TaskManagerTestAccess::feedback(*manager, TaskManagerTestAccess::current(*manager),
+      pick_feedback("LIFT", {"right_joint"}, {.3}));
+  ASSERT_EQ(executor.prepared.size(), 1u);
+  const int discards = executor.discards;
+  auto failed = std::make_shared<Pick::Result>();
+  failed->stop_confirmed = failed->retryable = true; // Retried: the demo goes on, no finish.
+  failed->error_code = "OBJECT_NOT_FOUND";
+  pending_pick->abort(failed);
+  pending_pick.reset();
+  for (int i = 0; i < 500 && picks < 2; ++i) pump();
+  EXPECT_EQ(picks, 2);
+  EXPECT_EQ(executor.discards, discards + 1);
+  EXPECT_EQ(executor.prepared.size(), 1u);
+  auto cancel = client->async_cancel_goal(goal); wait(cancel);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::CANCELED);
 }
 
 TEST_F(DemoTest, PourFailureStopsWithoutResumeHandoverBackOrReturn) {

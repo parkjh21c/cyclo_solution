@@ -29,6 +29,16 @@ bool HandoverMotion::is_ready_to_start(const std::string & direction,
   return SequenceMotion::is_ready_to_start(selected, reason);
 }
 
+bool HandoverMotion::prepare(
+    const std::string & direction, const std::map<std::string, double> & start) {
+  const auto it = config_.motion_sequences.find(direction);
+  if ((direction != "left_to_right" && direction != "right_to_left") ||
+      it == config_.motion_sequences.end()) {
+    return false;
+  }
+  return prepare_first(select_sequence(it->second, false), start);
+}
+
 bool HandoverMotion::start(const std::string & direction, std::string & reason, bool prepare_only) {
   if (!is_ready_to_start(direction, reason, prepare_only)) return false;
   return SequenceMotion::start(select_sequence(config_.motion_sequences.at(direction), prepare_only),

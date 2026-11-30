@@ -19,6 +19,9 @@ public:
   bool ready(const MotionSequence & sequence, std::string & reason) const override;
   bool start(const Step & step) override;
   bool start_sequence(const std::vector<Step> & steps) override;
+  bool prepare_sequence(const std::vector<Step> & steps,
+      const std::map<std::string, double> & start_overrides) override;
+  void discard_prepared() override;
   bool start_paired(const Step & pose, const std::vector<Step> & other_arm) override;
   bool start_round_trip(const Step & tilt, const Step & hold, const Step & untilt) override;
   void tick() override;
@@ -147,6 +150,10 @@ private:
     bool side_notified{false}; // Its failure already cancelled the side.
     std::optional<MainGate> gate;
     trajectory_msgs::msg::JointTrajectory dispatched_path; // Seen by a later side pair check.
+    // prepare_sequence: planned from these arm/gripper positions instead of the measured ones.
+    bool ahead{false};
+    std::map<std::string, double> start_overrides, expected_start;
+    std::string scene_fingerprint; // Scene the ahead path was planned and checked in.
   };
 
   void round_trip_scene(const std::shared_ptr<Operation> & op,
@@ -196,6 +203,18 @@ private:
   void publish_hold(const std::shared_ptr<Operation> & op);
   void publish_state();
   void set_operation(const std::shared_ptr<Operation> & op);
+  // Ahead start: overrides, else a live side path's end, else measured (arms and grippers).
+  std::map<std::string, double> expected_start(const Operation & op) const;
+  // World objects, ACM and attached objects; robot joint values are left out.
+  static std::string scene_fingerprint(const moveit_msgs::msg::PlanningScene & scene);
+  void collect_prepared(); // Stores the finished ahead preparation's outcome.
+  void drop_prepared(const std::string & reason); // Logs and retires prepared_.
+  // The finished ahead operation for these steps at the current pose (null: none; why says).
+  std::shared_ptr<Operation> take_prepared(
+      const std::vector<Step> & steps, std::string & why, double & start_error);
+  // Rereads the scene; same fingerprint: op gets the ahead path, else plans from the start.
+  void verify_prepared(const std::shared_ptr<Operation> & op,
+      const std::shared_ptr<Operation> & ahead, double start_error);
   void cancel_main(const std::string & code, const std::string & reason);
   void begin_main(const std::shared_ptr<Operation> & op);
   void restart_main(const std::shared_ptr<Operation> & op);
@@ -224,6 +243,7 @@ private:
   std::map<std::string, rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr>
       publishers_;
   std::shared_ptr<Operation> operation_;
+  std::shared_ptr<Operation> prepared_; // prepare_sequence(); never sent, apart from operation_.
   std::vector<std::shared_ptr<Operation>> retired_operations_;
   std::shared_ptr<SideOperation> side_;
   std::vector<std::shared_ptr<SideOperation>> retired_sides_;

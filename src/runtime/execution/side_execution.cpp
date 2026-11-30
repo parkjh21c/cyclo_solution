@@ -339,6 +339,7 @@ void TrajectoryExecutor::cancel_side(const std::string & code, const std::string
 }
 
 void TrajectoryExecutor::tick_side() {
+  collect_prepared(); // Here too: during the pick only the side return ticks this executor.
   for (auto it = retired_sides_.begin(); it != retired_sides_.end();) {
     if ((*it)->preparation.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       try {

@@ -12,6 +12,9 @@ public:
   bool is_ready_to_start(const MotionSequence & sequence, std::string & reason) const;
   bool start(const MotionSequence & sequence, std::string & reason, const std::string & detail);
   void tick();
+  // First blended bundle of sequence prepared ahead from start (false: not started).
+  bool prepare_first(const MotionSequence & sequence, const std::map<std::string, double> & start);
+  void discard_prepared();
   void cancel();
   bool running() const;
   const MotionResult & result() const { return result_; }

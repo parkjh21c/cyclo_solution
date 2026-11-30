@@ -69,6 +69,7 @@ add_library(
   src/runtime/execution/round_trip.cpp
   src/runtime/execution/round_trip_collision.cpp
   src/runtime/execution/path_preparation.cpp
+  src/runtime/execution/prepared_sequence.cpp
   src/runtime/execution/moveit_goal.cpp
   src/runtime/execution/gripper.cpp
   src/runtime/execution/completion.cpp
