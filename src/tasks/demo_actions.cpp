@@ -83,6 +83,19 @@ void TaskManager::setup_demo_server() {
         context_.set_task("IDLE", "", "", "Demo record reset by operator; no motion commanded");
         response->message = "Demo checkpoint reset; no motion commanded";
       });
+  stop_after_cycle_service_ = node_.create_service<std_srvs::srv::Trigger>("~/stop_after_cycle",
+      [this](std_srvs::srv::Trigger::Request::ConstSharedPtr,
+          std_srvs::srv::Trigger::Response::SharedPtr response) {
+        response->success = demo_goal_ && demo_loop_;
+        if (!response->success) {
+          response->message = "No loop demo running; nothing changed";
+          return;
+        }
+        demo_stop_after_cycle_ = true;
+        response->message = "Loop ends when cycle " + std::to_string(demo_cycles_ + 1) +
+            " is back at the initial pose";
+        RCLCPP_INFO(node_.get_logger(), "%s", response->message.c_str());
+      });
   pick_client_ = rclcpp_action::create_client<PickAction>(&node_, "/dynamixel_pick/execute");
   pick_release_client_ = node_.create_client<std_srvs::srv::Trigger>("/dynamixel_pick/release");
   demo_server_ = rclcpp_action::create_server<DemoAction>(&node_, "/run_demo",
@@ -91,7 +104,8 @@ void TaskManager::setup_demo_server() {
         const bool resume = request->command == "resume";
         const bool initial_only = request->command == "initial" || (resume && demo_initial_only_);
         const bool valid = resume || request->command == "initial" ||
-            request->command == "start" || request->command == "pick";
+            request->command == "start" || request->command == "loop" ||
+            request->command == "pick";
         if (!valid || shutdown_requested_ || demo_busy() || side_active() || goal_start_pending_ ||
             active_goal_handle_ || cup_goal_ || motion_.running() || cup_motion_blocked() ||
             (resume && !demo_resumable_) ||
@@ -142,6 +156,9 @@ void TaskManager::setup_demo_server() {
           demo_cup_id_ = handle->get_goal()->cup_id.empty() ? "cup" : handle->get_goal()->cup_id;
           demo_pick_only_ = handle->get_goal()->command == "pick";
           demo_initial_only_ = handle->get_goal()->command == "initial";
+          demo_loop_ = handle->get_goal()->command == "loop"; // Resume keeps it.
+          demo_stop_after_cycle_ = false;
+          demo_cycles_ = 0;
           demo_rounds_ = demo_total_rounds_ = 0;
           demo_round_limit_hit_ = false;
           demo_basket_ = BasketVerdict::Unknown;
@@ -509,26 +526,47 @@ void TaskManager::finish_demo_now(bool success, const std::string & code,
   else if (success) demo_goal_->succeed(result);
   else demo_goal_->abort(result);
   RCLCPP_INFO(node_.get_logger(), "Demo %s: %s", success ? "SUCCEEDED" : "STOPPED", detail.c_str());
-  if (!demo_pick_only_ && !demo_initial_only_) {
-    RCLCPP_INFO(node_.get_logger(),
-        "Demo summary: rounds %d, cell section %.1f s, cup section %.1f s, total %.1f s",
-        demo_total_rounds_, demo_cell_seconds_, demo_cup_seconds_, elapsed(demo_started_));
-    if (!demo_stage_seconds_.empty()) {
-      std::string text; // Each from its stage entry (waits for the other arm included).
-      for (const auto & [stage, value] : demo_stage_seconds_) {
-        char part[64];
-        std::snprintf(part, sizeof(part), "%s%s %.1f s", text.empty() ? "" : ", ", stage.c_str(),
-            value);
-        text += part;
-      }
-      RCLCPP_INFO(node_.get_logger(), "Demo stages outside the cell rounds: %s", text.c_str());
-    }
-  }
+  if (!demo_pick_only_ && !demo_initial_only_) log_demo_summary();
   demo_goal_.reset();
   active_cup_motion_ = nullptr;
   demo_stage_active_ = false;
   demo_retry_wait_ = false;
   publish_status();
+}
+
+void TaskManager::log_demo_summary() {
+  RCLCPP_INFO(node_.get_logger(),
+      "Demo summary: rounds %d, cell section %.1f s, cup section %.1f s, total %.1f s",
+      demo_total_rounds_, demo_cell_seconds_, demo_cup_seconds_, elapsed(demo_started_));
+  if (demo_stage_seconds_.empty()) return;
+  std::string text; // Each from its stage entry (waits for the other arm included).
+  for (const auto & [stage, value] : demo_stage_seconds_) {
+    char part[64];
+    std::snprintf(part, sizeof(part), "%s%s %.1f s", text.empty() ? "" : ", ", stage.c_str(),
+        value);
+    text += part;
+  }
+  RCLCPP_INFO(node_.get_logger(), "Demo stages outside the cell rounds: %s", text.c_str());
+}
+
+void TaskManager::log_cycle_done() {
+  ++demo_cycles_;
+  RCLCPP_INFO(node_.get_logger(), "Cycle %d done in %.1f s: %d cell round(s)", demo_cycles_,
+      elapsed(demo_started_), demo_total_rounds_);
+}
+
+void TaskManager::start_next_cycle() {
+  log_cycle_done();
+  log_demo_summary();
+  // Per-cycle records; the robot is already at the initial pose, so INITIALIZE_ROBOT is skipped.
+  demo_rounds_ = demo_total_rounds_ = 0;
+  demo_round_limit_hit_ = false;
+  demo_basket_ = BasketVerdict::Unknown;
+  demo_round_stage_seconds_.clear();
+  demo_cell_seconds_ = demo_cup_seconds_ = 0;
+  demo_stage_seconds_.clear();
+  demo_started_ = Clock::now();
+  enter_demo_stage("PICK_DYNAMIXEL");
 }
 
 void TaskManager::fail_demo_stage(const std::string & code,
@@ -809,12 +847,20 @@ void TaskManager::tick_demo() {
         else if (demo_stage_ == "POUR_CUP") enter_demo_stage("HANDOVER_CUP_BACK");
         else if (demo_stage_ == "HANDOVER_CUP_BACK") enter_demo_stage("PLACE_CUP");
         else if (demo_stage_ == "PLACE_CUP") enter_demo_stage("RETURN_INITIAL");
+        else if (demo_stage_ == "RETURN_INITIAL" && demo_loop_ && !demo_stop_after_cycle_) {
+          start_next_cycle();
+        }
         else {
-          finish_demo(true, "", std::to_string(demo_total_rounds_) +
-                                    " cell round(s) until the basket was empty, then cup pick, "
-                                    "pour, cup handover back and place completed; both arms at "
-                                    "the initial pose; transfers, pour and placement are not "
-                                    "sensor-verified");
+          std::string text = std::to_string(demo_total_rounds_) +
+              " cell round(s) until the basket was empty, then cup pick, pour, cup handover back "
+              "and place completed; both arms at the initial pose; transfers, pour and placement "
+              "are not sensor-verified";
+          if (demo_loop_) {
+            log_cycle_done();
+            text = "Loop stopped as requested after " + std::to_string(demo_cycles_) +
+                " cycle(s); last cycle: " + text;
+          }
+          finish_demo(true, "", text);
           return;
         }
         context_.set_phase(demo_stage_, demo_completed_stage_);

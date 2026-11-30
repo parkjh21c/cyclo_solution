@@ -970,6 +970,35 @@ TEST_F(DemoTest, EmptyBasketAtFirstPickGoesStraightToCupSection) {
   EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
 }
 
+TEST_F(DemoTest, LoopSkipsInitialPoseAfterFirstCycleAndStopsAfterRequestedCycle) {
+  cells = 1;
+  bool stop_sent = false;
+  // Pouring refills the basket; the second pour waits until the stop request was answered.
+  pour->may_finish = [this, &stop_sent]() { cell_picks = 0; return pour->runs < 2 || stop_sent; };
+  auto stop = node->create_client<std_srvs::srv::Trigger>("~/stop_after_cycle");
+  ASSERT_TRUE(stop->wait_for_service(2s));
+  auto refused = stop->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  wait(refused.future);
+  EXPECT_FALSE(refused.future.get()->success); // No loop running.
+  auto goal = send("loop"); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  const auto end = std::chrono::steady_clock::now() + 5s;
+  while (pour->runs < 2 && std::chrono::steady_clock::now() < end) pump();
+  ASSERT_EQ(pour->runs, 2);
+  auto accepted = stop->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  wait(accepted.future);
+  EXPECT_TRUE(accepted.future.get()->success);
+  stop_sent = true;
+  wait(result);
+  ASSERT_TRUE(result.get().result->success);
+  EXPECT_EQ(picks, 4); // Per cycle: one cell, then the empty basket.
+  EXPECT_EQ(executor.executed, (std::vector<std::string>{
+      "initial_test", "handover_test", "initial_test", "handover_test", "initial_test"}));
+  EXPECT_EQ(refine->runs, 2);
+  EXPECT_EQ(place->runs, 2);
+  EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
+}
+
 TEST_F(DemoTest, EmptyPickWithoutBasketViewRetriesThenStopsBeforeCupSection) {
   cells = 0;
   basket_seen = false;

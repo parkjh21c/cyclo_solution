@@ -166,6 +166,13 @@ private:
   enum class BasketVerdict { Unknown, HasCell, EmptyConfirmed };
   void enter_demo_stage(const std::string & stage);
   void finish_cell_round();
+  // Loop mode (command "loop"): after RETURN_INITIAL the next cycle starts at PICK_DYNAMIXEL.
+  void log_cycle_done();
+  void start_next_cycle();
+  void log_demo_summary();
+  bool demo_loop_{false}, demo_stop_after_cycle_{false};
+  int demo_cycles_{0}; // Completed cycles of this loop run.
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_after_cycle_service_;
   void decide_empty_basket(const std::string & pick_message);
   int demo_max_cell_rounds_{10};
   double demo_basket_empty_max_age_{5.0};
