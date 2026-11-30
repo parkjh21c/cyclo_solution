@@ -5,12 +5,11 @@ handover_demo:
       cup_source: wrist_left_init
       # BODY Z is assumed at cup middle for this test; it is not a measured opening.
       # Cup model top = BODY Z + height/2. TCP target = BODY Z + height + offset_z.
-      cup_height: 0.134
-      inner_radius: 0.040
+      cup_height: 0.135
+      inner_radius: 0.0375
       wall_thickness: 0.005
-      # MoveIt cup cylinder only: rim outer radius (straight cup: 90 mm outer, 80 mm inner, 134 mm high,
-      # 2026-11-27) plus min(position error, scene_margin). Perception and targets use the above.
-      scene_radius: 0.045
+      # MoveIt cup cylinder only: rim outer radius
+      scene_radius: 0.0425
       scene_margin: 0.01
       offset_xy: [0.0, 0.0] # forward_offset now shifts the target along the hand heading.
       offset_z: -0.035 # TCP ~32 mm above the rim (was -0.05 with the 165 mm cup); cup model unchanged.

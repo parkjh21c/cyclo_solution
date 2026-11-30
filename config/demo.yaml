@@ -29,7 +29,7 @@ handover_demo:
                               # it 32 mm over, no drop, like the old cup. 0.05 hit a wall.
       approach_margin: 0.03   # Upright cup bottom above the wall top while moving over.
       wall_height: 0.04       # Wall top above the measured basket pose
-      lip_radius: 0.045       # Real cup radius at the rim.
+      lip_radius: 0.0425       # Real cup radius at the rim.
       axis_behind_tcp: 0.04   # Cup axis behind the right TCP at the transfer hold.
       grasp_height: 0.124     # Right TCP above the cup bottom at the transfer hold (2026-11-27: right z 0.988,
                               # left hold 8 mm lower, left grasp 0.075).
