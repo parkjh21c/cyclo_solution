@@ -68,6 +68,13 @@ void TaskManager::command_head(const std::string & task) {
   else head_last_sent_.clear(); // Not sent: the next task tries again.
 }
 
+void TaskManager::command_head_at_phase(const std::string & phase) {
+  const auto key = demo_stage_ + "/" + phase;
+  if (key == head_phase_key_) return;
+  head_phase_key_ = key;
+  if (head_poses_.count(key)) command_head(key);
+}
+
 void TaskManager::cancel_head() {
   if (head_) head_->cancel();
   head_last_sent_.clear();

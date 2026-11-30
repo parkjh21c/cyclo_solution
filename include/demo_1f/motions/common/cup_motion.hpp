@@ -26,6 +26,7 @@ public:
   virtual void tick() = 0;
   virtual void cancel();
   bool running() const;
+  const std::string & current_phase() const { return phase_; }
 
   virtual bool blocks_other_motion() const {
     return running() || result_.code == "SCENE_UNCONFIRMED" || result_.code == "STOP_UNCONFIRMED";

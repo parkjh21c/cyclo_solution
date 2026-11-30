@@ -46,6 +46,8 @@ private:
   std::string head_pose_for_task(const std::string & task) const;
   std::map<std::string, std::string> head_poses_; // task -> pose
   void command_head(const std::string & task); // Never waits; skips the pose sent last.
+  void command_head_at_phase(const std::string & phase); // Only listed STAGE/PHASE keys.
+  std::string head_phase_key_; // Last STAGE/PHASE tried: one attempt per phase entry.
   void cancel_head();                           // Request only; the head pose becomes unknown.
   HeadCommandPort * head_{nullptr};
   std::string head_last_sent_;

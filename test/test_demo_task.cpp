@@ -188,6 +188,7 @@ public:
     return CupMotion::is_ready_to_start(arm, cup_id, reason, execute);
   }
   std::function<bool()> may_finish; // Unset: finishes on its first tick.
+  std::string last_phase; // Entered one tick before finishing when set.
   bool start(const std::string & arm, const std::string & cup_id,
       std::string & reason, bool execute = true) override {
     requested_arm = arm;
@@ -197,6 +198,7 @@ public:
   void tick() override {
     if (result_.state == "CANCELLING") { result_.state = "CANCELLED"; return; }
     if (!running() || stall || (may_finish && !may_finish())) return;
+    if (!last_phase.empty() && phase_ != last_phase) { phase(last_phase); return; }
     if (runs >= first_failure && runs < first_failure + failures) {
       fail(failure, "test failure");
       return;
@@ -266,7 +268,8 @@ protected:
         rclcpp::Parameter("demo.left_return_after_refine", left_return),
         rclcpp::Parameter("approach.place_return_sequence", place_sequence),
         rclcpp::Parameter("demo.head_poses.look_right",
-            std::vector<std::string>{"PICK_DYNAMIXEL", "POUR_CUP", "/pour_cup"}),
+            std::vector<std::string>{"PICK_DYNAMIXEL", "POUR_CUP", "/pour_cup",
+                "PLACE_CUP/PLACE_RETREAT"}),
         rclcpp::Parameter("demo.head_poses.look_left",
             std::vector<std::string>{"APPROACH_CUP", "REFINE_CUP", "PICK_CUP", "PLACE_CUP",
                 "/approach_cup", "/refine_cup", "/pick_cup", "/place_cup"})};
@@ -773,6 +776,16 @@ TEST_F(DemoTest, PickOnlyCanContinueWithHandover) {
   EXPECT_EQ(head.commands,
       (std::vector<std::string>{"look_right", "look_middle", "look_left", "look_right",
           "look_left", "look_middle", "look_right", "look_middle", "look_left"}));
+}
+TEST_F(DemoTest, PlaceRetreatPhaseTurnsTheHeadRightBeforeThePlaceEnds) {
+  place->last_phase = "PLACE_RETREAT";
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  // PLACE_CUP looks left, then its retreat phase looks right; other phases send nothing.
+  EXPECT_EQ(head.commands,
+      (std::vector<std::string>{"look_right", "look_middle", "look_left", "look_right",
+          "look_left", "look_middle", "look_right", "look_middle", "look_left", "look_right"}));
 }
 
 std::shared_ptr<Pick::Feedback> pick_feedback(

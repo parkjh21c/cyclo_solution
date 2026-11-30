@@ -193,6 +193,7 @@ void TaskManager::start_demo_stage() {
   demo_stage_started_ = Clock::now();
   demo_stage_active_ = true;
   demo_prepare_deferred_ = false;
+  head_phase_key_.clear(); // Each stage run may turn the head at its phases again.
   if (side_waiting_) {
     side_waiting_ = false;
     RCLCPP_INFO(node_.get_logger(), "%s waited %.1f s for the %s arm return",
@@ -820,6 +821,7 @@ void TaskManager::tick_demo() {
         if (!motion_.running()) outcome = &motion_.result();
       } else if (active_cup_motion_) {
         active_cup_motion_->tick();
+        command_head_at_phase(active_cup_motion_->current_phase());
         if (elapsed(last_publish_) >= .2) publish_cup_target();
         if (!active_cup_motion_->running()) outcome = &active_cup_motion_->result();
       }
