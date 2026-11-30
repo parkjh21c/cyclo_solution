@@ -319,6 +319,83 @@ TEST_F(SmootherTest, EndpointsOnlySegmentIsEnteredMovingAndStaysOnItsJointLine) 
   EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
 }
 
+TEST_F(SmootherTest, ExitAlongLineLeavesTheStraightSegmentMovingOnItsJointLine) {
+  first.endpoints_only = first.exit_along_line = true;
+  // Dense planned points off the endpoint line are dropped; the next segment turns.
+  auto path = smooth_segments({segment({{0, 0}, {0.3, 0.2}, {0.4, 0.1}}),
+      segment({{0.4, 0.1}, {0.5, 0.5}})}, {first, second}, config, model);
+  const auto & points = path.trajectory.joint_trajectory.points;
+  bool crossed = false;
+  for (size_t i = 0; i < points.size(); ++i) {
+    const auto & p = points[i].positions;
+    if (std::abs(rclcpp::Duration(points[i].time_from_start).seconds() -
+            path.segment_end_times[0]) < 1e-8) {
+      // Moving at the boundary, along its own direction (0.4, 0.1).
+      const auto & v = points[i].velocities;
+      EXPECT_GT(v[0] * 0.4 + v[1] * 0.1, 0.01);
+      EXPECT_NEAR(v[0] * 0.1 - v[1] * 0.4, 0.0, 1e-6);
+      EXPECT_NEAR(p[0], 0.4, 1e-8);
+      EXPECT_NEAR(p[1], 0.1, 1e-8);
+      crossed = true;
+    }
+    if (path.point_steps[i] == 0) {
+      EXPECT_NEAR(p[0] * 0.1 - p[1] * 0.4, 0.0, 1e-6) << "point " << i;
+    }
+  }
+  EXPECT_TRUE(crossed);
+  EXPECT_NEAR(points.back().positions[1], 0.5, 1e-8);
+  EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
+}
+
+TEST_F(SmootherTest, ExitAlongLineOnAShortSegmentNeverBacksUp) {
+  first.endpoints_only = first.exit_along_line = true;
+  // A 2 cm cup lift is about this short in joint space; the next segment is long.
+  auto path = smooth_segments({segment({{0, 0}, {0.02, 0.005}}),
+      segment({{0.02, 0.005}, {0.6, 0.5}})}, {first, second}, config, model);
+  const auto & points = path.trajectory.joint_trajectory.points;
+  double progress = 0;
+  bool moving_at_end = false;
+  for (size_t i = 0; i < points.size(); ++i) {
+    if (path.point_steps[i] != 0) continue;
+    const auto & p = points[i].positions;
+    const double along = p[0] * 0.02 + p[1] * 0.005; // Projection on the segment direction.
+    EXPECT_GE(along, progress - 1e-12) << "point " << i << " backs up";
+    progress = along;
+    const auto & v = points[i].velocities;
+    moving_at_end = v[0] * 0.02 + v[1] * 0.005 > 0;
+  }
+  EXPECT_TRUE(moving_at_end); // Still no stop at the segment end.
+  EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
+}
+
+TEST_F(SmootherTest, ExitAlongLineChangesNothingElse) {
+  const auto same = [](const SmoothPath & a, const SmoothPath & b) {
+    const auto & x = a.trajectory.joint_trajectory.points;
+    const auto & y = b.trajectory.joint_trajectory.points;
+    if (x.size() != y.size() || a.segment_end_times != b.segment_end_times) return false;
+    for (size_t i = 0; i < x.size(); ++i) {
+      if (x[i].positions != y[i].positions || x[i].velocities != y[i].velocities ||
+          x[i].time_from_start != y[i].time_from_start) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const std::vector<moveit_msgs::msg::RobotTrajectory> segments = {
+      segment({{0, 0}, {0.4, 0.1}}), segment({{0.4, 0.1}, {0.5, 0.5}})};
+  const auto plain = smooth_segments(segments, {first, second}, config, model);
+  auto ignored = first;
+  ignored.exit_along_line = true; // Not endpoints_only: the old tangent rule.
+  EXPECT_TRUE(same(plain, smooth_segments(segments, {ignored, second}, config, model)));
+  auto line = first;
+  line.endpoints_only = true;
+  auto next = second;
+  next.endpoints_only = true; // The next straight segment's entry rule wins.
+  const auto entered = smooth_segments(segments, {line, next}, config, model);
+  line.exit_along_line = true;
+  EXPECT_TRUE(same(entered, smooth_segments(segments, {line, next}, config, model)));
+}
+
 TEST_F(SmootherTest, TcpLineToleranceChecksTheExecutedTcpPath) {
   // Link "two" sits 0.5 m out on j1: a j1-only joint line is a TCP arc, ~10 mm off its chord.
   config.arms["left"].tcp = "two";

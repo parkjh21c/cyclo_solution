@@ -49,6 +49,8 @@ private:
   void command_head_at_phase(const std::string & phase); // Only listed STAGE/PHASE keys.
   std::string head_phase_key_; // Last STAGE/PHASE tried: one attempt per phase entry.
   void cancel_head();                           // Request only; the head pose becomes unknown.
+  bool head_settling(); // Initial stages: true while a turning head (head_*) is being stopped.
+  std::optional<TimePoint> head_settle_started_;
   HeadCommandPort * head_{nullptr};
   std::string head_last_sent_;
   // Independent other-arm return started with APPROACH_CUP or PLACE_CUP.
@@ -149,6 +151,9 @@ private:
   bool demo_retry_wait_{false}, demo_resumable_{false}, demo_pick_only_{false};
   bool demo_initial_only_{false};
   bool demo_withdraw_cup_{false}; // Old WITHDRAW_CUP stage between release and return.
+  bool demo_blend_cup_{false};    // demo.blend_cup_lift_into_handover
+  bool demo_cup_inserted_{false}; // PICK_CUP ran the handover path: HANDOVER_CUP starts at the grasp.
+  void blend_cup_pick();          // PICK_CUP just started: hand it the handover's path.
   bool demo_faulted_{false}, demo_cancel_requested_{false};
   std::string demo_stage_, demo_completed_stage_;
   std::string demo_cup_id_, demo_detail_;

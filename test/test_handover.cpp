@@ -2474,6 +2474,108 @@ TEST_F(RosFixture, CupPreparationJointLineSkipsMoveGroupAndKeepsTheHeldArm) {
       steps[1].right_target.front(), 1e-6);
 }
 
+// Demo cup blend: the left lift (one pose step) leaves its line moving into two joint lines.
+std::vector<Step> lift_then_lines(const Config & config) {
+  Step lift;
+  lift.name = "PICK_LIFT";
+  lift.type = "pose";
+  lift.arm = "left";
+  lift.frame = config.planning_frame;
+  lift.target = {.5, 0, .8, 0, 0, 0, 1};
+  lift.endpoints_only = lift.exit_along_line = true;
+  lift.timeout = 5;
+  Step ready;
+  ready.name = "cup_ready";
+  ready.type = "dual_joint";
+  ready.joint_line = true;
+  ready.left_target = std::vector<double>(7, .3);
+  ready.right_target = std::vector<double>(7, -.1);
+  ready.velocity_scale = ready.acceleration_scale = .4;
+  ready.strict_objects = {"demo_place_cup"};
+  ready.timeout = 5;
+  Step insert = ready;
+  insert.name = "cup_insert_joint";
+  insert.arm = "right";
+  insert.right_target = std::vector<double>(7, -.2);
+  insert.endpoints_only = true;
+  insert.strict_objects.clear();
+  return {lift, ready, insert};
+}
+
+TEST_F(RosFixture, LiftPoseLeavesItsJointLineMovingIntoTheHandoverLines) {
+  enable_smoothing();
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  EXPECT_FALSE(executor.planned_step_end("PICK_LIFT", "left")); // No operation yet.
+  ASSERT_TRUE(executor.start_sequence(lift_then_lines(config))) << executor.result().detail;
+  ASSERT_TRUE(until([&] { return executor.result().state != ExecutionState::Running; }, 8.,
+      [&] { executor.tick(); }));
+  EXPECT_EQ(executor.result().state, ExecutionState::Succeeded) << executor.result().detail;
+  ASSERT_EQ(move_goals.size(), 1u); // Only the lift asks MoveIt (IK); the lines need no planner.
+  EXPECT_EQ(move_goals[0].request.group_name, "left");
+  EXPECT_EQ(move_goals[0].request.planner_id, "PTP");
+  ASSERT_EQ(execution_goals.size(), 1u);
+  const auto & path = execution_goals[0].trajectory.joint_trajectory;
+  EXPECT_EQ(path.joint_names.size(), 16u); // The lift segment widened to both arms and grippers.
+  const auto column = [&](const std::string & name) {
+    const auto found = std::find(path.joint_names.begin(), path.joint_names.end(), name);
+    EXPECT_NE(found, path.joint_names.end()) << name;
+    return static_cast<size_t>(found - path.joint_names.begin());
+  };
+  const auto lifted = executor.planned_step_end("PICK_LIFT", "left");
+  ASSERT_TRUE(lifted);
+  ASSERT_EQ(lifted->size(), 7u);
+  for (const double value : *lifted) EXPECT_NEAR(value, .1, 1e-12); // Mock plan: start + 0.1.
+  const auto ready_end = executor.planned_step_end("cup_ready", "right");
+  ASSERT_TRUE(ready_end);
+  for (const double value : *ready_end) EXPECT_NEAR(value, -.1, 1e-12);
+  EXPECT_FALSE(executor.planned_step_end("PICK_LIFT", "middle"));
+  EXPECT_FALSE(executor.planned_step_end("missing", "left"));
+  const auto & left = config.arms.at("left").joints;
+  const auto & right = config.arms.at("right").joints;
+  const size_t lead = column(left.front());
+  bool passed = false;
+  for (const auto & point : path.points) {
+    const double first = point.positions[lead];
+    if (!passed && std::abs(first - .1) < 1e-6) {
+      passed = true; // The lift end knot: still moving, along the lift's own direction.
+      for (const auto & name : left) {
+        EXPECT_NEAR(point.positions[column(name)], .1, 1e-6) << name;
+        EXPECT_GT(point.velocities[column(name)], .01) << name;
+        EXPECT_NEAR(point.velocities[column(name)], point.velocities[lead], 1e-9) << name;
+      }
+      for (const auto & name : right) EXPECT_NEAR(point.velocities[column(name)], 0, 1e-9);
+    }
+    if (first < .1 - 1e-6) { // Lift part: one joint line (all left joints alike), right still.
+      for (const auto & name : left) EXPECT_NEAR(point.positions[column(name)], first, 1e-9);
+      for (const auto & name : right) EXPECT_NEAR(point.positions[column(name)], 0, 1e-12);
+    }
+  }
+  EXPECT_TRUE(passed);
+  EXPECT_NEAR(path.points.back().positions[column(right.front())], -.2, 1e-6);
+  EXPECT_NEAR(path.points.back().positions[lead], .3, 1e-6);
+}
+
+TEST_F(RosFixture, MixedSequenceNeedsOneLeadingStraightPoseStep) {
+  enable_smoothing();
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto steps = lift_then_lines(config);
+  auto second_pose = steps[0];
+  second_pose.name = "PICK_LIFT_AGAIN";
+  auto curved = steps;
+  curved[0].endpoints_only = false;
+  auto planned = steps;
+  planned[1].joint_line = false;
+  for (const auto & bad : {std::vector<Step>{steps[1], steps[0]},
+           std::vector<Step>{steps[0], second_pose, steps[1]}, curved, planned}) {
+    EXPECT_FALSE(executor.start_sequence(bad));
+    EXPECT_EQ(executor.result().code, "INVALID_COMMAND");
+  }
+  EXPECT_TRUE(move_goals.empty());
+  EXPECT_TRUE(execution_goals.empty());
+}
+
 // Menu 3 bundles as straight joint lines; a world block sits on the left_joint0 sweep at 0.5 rad.
 class JointLineFixture : public RosFixture {
 protected:

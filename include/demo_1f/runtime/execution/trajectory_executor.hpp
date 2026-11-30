@@ -22,6 +22,8 @@ public:
   bool prepare_sequence(const std::vector<Step> & steps,
       const std::map<std::string, double> & start_overrides) override;
   void discard_prepared() override;
+  std::optional<std::vector<double>> planned_step_end(
+      const std::string & step, const std::string & arm) const override;
   bool start_paired(const Step & pose, const std::vector<Step> & other_arm) override;
   bool start_round_trip(const Step & tilt, const Step & hold, const Step & untilt) override;
   void tick() override;
@@ -176,6 +178,10 @@ private:
   // Plan-only sequence segment: held-arm check, store, advance the start, then next or prepare.
   void accept_segment(const std::shared_ptr<Operation> & op,
       const moveit_msgs::msg::RobotTrajectory & planned);
+  std::vector<std::string> coordinated_variables() const; // Joint-line joint list.
+  // Mixed sequence: one arm's pose segment widened to the coordinated joints, others held.
+  moveit_msgs::msg::RobotTrajectory widen_to_coordinated(const Operation & op,
+      const moveit_msgs::msg::RobotTrajectory & planned) const;
   // True: the joint-line bundle is being planned again with OMPL; false: the failure stands.
   bool retry_line_bundle(const std::shared_ptr<Operation> & op, const std::string & collision);
   void execute_planned_pose(const std::shared_ptr<Operation> & op,

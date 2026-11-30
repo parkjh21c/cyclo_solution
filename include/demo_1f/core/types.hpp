@@ -105,6 +105,7 @@ struct Step {
   std::vector<std::string> strict_objects{};
   // Smoothing: keep only the planned segment's endpoints; enter it straight in joint space.
   bool endpoints_only{false};
+  bool exit_along_line{false}; // endpoints_only step: leave its end knot along its own direction (no stop).
   double tcp_line_tolerance{0}; // >0: smoothed TCP stays this close to the start-goal line.
   double tcp_drop_tolerance{0}; // >0: smoothed TCP never this far below the lower segment end.
 };

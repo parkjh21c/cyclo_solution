@@ -48,6 +48,11 @@ std::vector<Step> CupHandoverMotion::continuous_steps(std::string & reason) cons
   return {ready, line};
 }
 
+void CupHandoverMotion::begin_after_insert() {
+  if (!running() || !execute_) return;
+  continuous_tried_ = inserted_ = true; // First tick: the grasp without its LIN insert.
+}
+
 void CupHandoverMotion::start_continuous() {
   phase("CUP_HANDOVER_CONTINUOUS");
   std::string reason;
@@ -305,6 +310,11 @@ void CupHandoverMotion::tick() {
     return;
   }
   if (running_sequence_.empty()) {
+    if (inserted_) { // begin_after_insert: the pick's path already inserted the receiver.
+      phase("CUP_HANDOVER_GRASP");
+      start_sequence(base + "_grasp");
+      return;
+    }
     std::string why;
     if (!continuous_tried_ && !continuous_steps(why).empty()) {
       continuous_tried_ = true;

@@ -24,6 +24,16 @@ void initialize_moveit_logging() {
 }
 
 namespace {
+// Fastest speed reached from rest within distance, ending at zero acceleration (jerk-limited).
+double reachable_speed(double distance, double acceleration, double jerk) {
+  if (distance <= 0 || acceleration <= 0 || jerk <= 0) return 0;
+  if (distance <= std::pow(acceleration, 3) / (jerk * jerk)) {
+    return std::cbrt(jerk * distance * distance);
+  }
+  const double ramp = acceleration * acceleration / jerk;
+  return 0.5 * (-ramp + std::sqrt(ramp * ramp + 8 * acceleration * distance));
+}
+
 using Positions = std::vector<double>;
 using Point = trajectory_msgs::msg::JointTrajectoryPoint;
 
@@ -343,6 +353,24 @@ SmoothPath smooth_segments(const std::vector<moveit_msgs::msg::RobotTrajectory> 
       }
       for (size_t j = 0; j < dofs; ++j) {
         velocities[i][j] = (positions[i + 1][j] - positions[i][j]) * scale;
+      }
+      continue;
+    }
+    const auto & ending = steps[owners[i]];
+    if (ending.endpoints_only && ending.exit_along_line && owners[i + 1] != owners[i]) {
+      // Leave a straight segment along its own joint direction, so it stays straight.
+      double scale = 1 / estimates[i];
+      for (size_t j = 0; j < dofs; ++j) {
+        const double delta = std::abs(positions[i][j] - positions[i - 1][j]);
+        // Half the speed Ruckig (0.95 accel, 0.5 jerk) reaches here; faster backs up first.
+        const double reach = 0.5 * reachable_speed(
+            delta, 0.95 * limits[i][j].acceleration, 0.5 * limits[i][j].jerk);
+        const double cap = std::min(
+            0.5 * std::min(limits[i][j].velocity, limits[i + 1][j].velocity), reach);
+        if (delta > 0) scale = std::min(scale, cap / delta);
+      }
+      for (size_t j = 0; j < dofs; ++j) {
+        velocities[i][j] = (positions[i][j] - positions[i - 1][j]) * scale;
       }
       continue;
     }

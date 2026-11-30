@@ -24,6 +24,12 @@ public:
 
   virtual void discard_prepared() {}
 
+  // Planned end joints (config order) of a named step of the current or last operation.
+  virtual std::optional<std::vector<double>> planned_step_end(
+      const std::string &, const std::string &) const {
+    return std::nullopt;
+  }
+
   // One arm's pose step with the other arm's joint steps as one combined path (false: none).
   virtual bool start_paired(const Step &, const std::vector<Step> &) {
     return false;

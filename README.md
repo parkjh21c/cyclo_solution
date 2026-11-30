@@ -114,7 +114,7 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
 - `/withdraw_cup`: 각 손의 현재 TCP에서 10cm 상승 → TCP 정면 반대로 8cm 후퇴; 그리퍼 유지.
 - `/pick_cup`: 그리퍼 열기 → 파지 전 위치 → 수평 직선 삽입 → 닫기 → 컵 attach → 들어 올린 채 정지.
 - `/handover_cup`: 왼손이 든 컵을 오른손으로 넘김. 오른손이 컵을 든 채 정지 (메뉴 `7`).
-- `/pour_cup`: 오른손이 든 컵을 바구니 위에서 오른쪽 → 왼쪽으로 130° 기울여 붓고 넘김 자세로 복귀 (메뉴 `8`).
+- `/pour_cup`: 오른손이 든 컵을 바구니 위에서 100°로 기울인 뒤 로봇 오른쪽으로 이동하며 130°까지 붓고 넘김 자세로 복귀 (메뉴 `8`, `pour.sweep_enabled: false`면 이전 왕복 붓기).
 - `/handover_cup_back`: 오른손이 든 컵을 왼손으로 넘기고 오른팔은 초기 자세로 (메뉴 `9`).
 - `/place_cup`: 왼손이 컵을 집었던 자리에 다시 세우고 열린 손을 뺀 채 정지 (메뉴 `0`).
   `demo.independent_return: true`이면 오른팔은 동시에 `approach.place_return_sequence`(`cup_right_return`,
@@ -697,7 +697,9 @@ touch links) and allows cup/`demo_pick_table` contact. `PICK_LIFT` raises the TC
 TCP must stay within `insert_line_tolerance` of the vertical line (`lift_speed`/`lift_acceleration`
 0.3/0.4). Rejected before motion, it
 falls back to Pilz LIN (2026-11-26: LIN once failed on a joint acceleration limit). The action
-finishes holding the cup.
+finishes holding the cup. In the demo (`demo.blend_cup_lift_into_handover`) the lift does not
+stop: it runs on into the cup handover's `cup_ready` + right insert as one path
+(`docs/cup_pick_handover.md`).
 While the cup stays attached, a new `/pick_cup` or `/approach_cup` scene fails with
 `OBJECT_ALREADY_HELD`. The initial pose stage detaches and deletes it before opening the grippers.
 Set `pick.stop_at_pregrasp: true` to stop before contact as before.

@@ -49,6 +49,7 @@ void TaskManager::setup_demo_server() {
   demo_retry_delay_ = node_.declare_parameter<double>("demo.retry_delay", 1.0);
   demo_pick_timeout_ = node_.declare_parameter<double>("demo.pick_timeout", 180.0);
   demo_withdraw_cup_ = node_.declare_parameter<bool>("demo.withdraw_cup", false);
+  demo_blend_cup_ = node_.declare_parameter<bool>("demo.blend_cup_lift_into_handover", false);
   demo_max_cell_rounds_ = node_.declare_parameter<int>("demo.max_cell_rounds", 10);
   demo_basket_empty_max_age_ = node_.declare_parameter<double>("demo.basket_empty_max_age", 5.0);
   demo_prepare_pick_ = node_.declare_parameter<bool>("demo.prepare_pick_during_refine", false);
@@ -78,6 +79,7 @@ void TaskManager::setup_demo_server() {
           return;
         }
         demo_resumable_ = false;
+        demo_cup_inserted_ = false;
         demo_completed_stage_.clear();
         demo_stage_.clear();
         context_.set_task("IDLE", "", "", "Demo record reset by operator; no motion commanded");
@@ -153,6 +155,8 @@ void TaskManager::setup_demo_server() {
           enter_demo_stage(
               handle->get_goal()->command == "pick" ? "PICK_DYNAMIXEL" : "INITIALIZE_ROBOT");
           demo_completed_stage_.clear();
+          demo_cup_inserted_ = false;
+          head_settle_started_.reset();
           demo_cup_id_ = handle->get_goal()->cup_id.empty() ? "cup" : handle->get_goal()->cup_id;
           demo_pick_only_ = handle->get_goal()->command == "pick";
           demo_initial_only_ = handle->get_goal()->command == "initial";
@@ -262,6 +266,15 @@ void TaskManager::start_demo_stage() {
     finish_demo(false, "NOT_READY", reason.empty() ? "Cup module missing" : reason, true);
     return;
   }
+  if (demo_stage_ == "PICK_CUP") {
+    demo_cup_inserted_ = false;
+    if (demo_blend_cup_) blend_cup_pick();
+  }
+  if (demo_stage_ == "HANDOVER_CUP" && demo_cup_inserted_) {
+    RCLCPP_INFO(node_.get_logger(), "HANDOVER_CUP starts at the grasp: PICK_CUP already "
+        "inserted the right hand");
+    active_cup_motion_->begin_after_insert();
+  }
   if (demo_stage_ == "PLACE_CUP" && demo_independent_return_ &&
       !start_side_return(reason, place_return_sequence_)) {
     active_cup_motion_->cancel();
@@ -273,6 +286,17 @@ void TaskManager::start_demo_stage() {
     demo_prepare_deferred_ = side_active();
     if (!demo_prepare_deferred_) prepare_pick();
   }
+}
+
+void TaskManager::blend_cup_pick() {
+  std::string why;
+  auto * next = demo_cup_module("/handover_cup");
+  auto steps = next ? next->continuous_steps(why) : std::vector<Step>{};
+  if (!next) why = "handover module missing";
+  const bool have_steps = !steps.empty();
+  if (have_steps && active_cup_motion_->continue_into(std::move(steps), "right")) return;
+  RCLCPP_INFO(node_.get_logger(), "Cup lift does not blend into the handover: %s",
+      have_steps ? "the pick module does not support it" : why.c_str());
 }
 
 bool TaskManager::pick_in_flight() const {
@@ -778,6 +802,8 @@ void TaskManager::tick_demo() {
             false);
         return;
       }
+    } else if (head_settling()) {
+      // The initial sequence moves the head itself; it starts once a turning head has stopped.
     } else {
       start_demo_stage();
     }
@@ -865,6 +891,10 @@ void TaskManager::tick_demo() {
         demo_completed_stage_ = demo_stage_;
         demo_stage_active_ = false;
         demo_retries_ = 0;
+        if (demo_stage_ == "PICK_CUP" || demo_stage_ == "HANDOVER_CUP") {
+          demo_cup_inserted_ = demo_stage_ == "PICK_CUP" && active_cup_motion_ &&
+                               active_cup_motion_->continued_into_handover();
+        }
         active_cup_motion_ = nullptr;
         if (demo_stage_ == "INITIALIZE_ROBOT" || demo_stage_ == "RETURN_INITIAL") {
           head_last_sent_ = "look_middle"; // The initial sequence leaves the head there.

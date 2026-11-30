@@ -17,10 +17,28 @@ void PickCupMotion::reset() {
   start_joints_.clear();
   direct_failure_.clear();
   lift_line_ = false;
+  handover_steps_.clear();
+  handover_receiver_.clear();
+  continued_ = false;
 }
 
-void PickCupMotion::record_pick() {
+bool PickCupMotion::continue_into(std::vector<Step> handover_steps, std::string receiver) {
+  if (!running() || !execute_ || phase_ != initial_phase() || handover_steps.empty() ||
+      !robot_.arms.count(receiver) || receiver == arm_) {
+    return false;
+  }
+  handover_steps_ = std::move(handover_steps);
+  handover_receiver_ = std::move(receiver);
+  return true;
+}
+
+void PickCupMotion::record_pick(const std::optional<std::vector<double>> & lifted) {
   PickRecord record{arm_, pregrasp_, grasp_tcp_, {}};
+  if (lifted) {
+    record.lifted_joints = *lifted;
+    last_pick_ = record;
+    return;
+  }
   const auto snapshot = context_.snapshot();
   for (const auto & name : robot_.arms.at(arm_).joints) {
     const auto joint = snapshot.joints.find(name);
@@ -283,16 +301,19 @@ void PickCupMotion::prepare_insert() {
   allow_contact();
 }
 
-bool PickCupMotion::capture_arm_joints() {
+bool PickCupMotion::capture_arm_joints(bool both_arms) {
   start_joints_.clear();
   const auto snapshot = context_.snapshot();
-  for (const auto & name : robot_.arms.at(arm_).joints) {
-    const auto joint = snapshot.joints.find(name);
-    if (joint == snapshot.joints.end()) {
-      fail("ROBOT_NOT_READY", "Missing joint feedback: " + name);
-      return false;
+  for (const auto & [side, arm] : robot_.arms) {
+    if (!both_arms && side != arm_) continue;
+    for (const auto & name : arm.joints) {
+      const auto joint = snapshot.joints.find(name);
+      if (joint == snapshot.joints.end()) {
+        fail("ROBOT_NOT_READY", "Missing joint feedback: " + name);
+        return false;
+      }
+      start_joints_[name] = joint->second.position;
     }
-    start_joints_[name] = joint->second.position;
   }
   return true;
 }
@@ -315,11 +336,11 @@ void PickCupMotion::clear_above() {
   move("PICK_CLEAR", clear);
 }
 
-void PickCupMotion::lift() {
+std::optional<Step> PickCupMotion::lift_step() {
   const auto tcp = context_.pose_of(robot_.arms.at(arm_).tcp);
   if (!tcp) {
     fail("TCP_TF_MISSING", "Cannot compute lift from measured TCP");
-    return;
+    return std::nullopt;
   }
   grasp_tcp_ = tcp->pose;
   lift_target_ = tcp->pose;
@@ -330,9 +351,16 @@ void PickCupMotion::lift() {
   step.acceleration_scale = pick_.lift_acceleration;
   step.endpoints_only = true;
   step.tcp_line_tolerance = pick_.insert_line_tolerance;
-  phase("PICK_LIFT");
   approach_target_.header.frame_id = robot_.planning_frame;
   approach_target_.pose = lift_target_;
+  return step;
+}
+
+void PickCupMotion::lift() {
+  const auto made = lift_step();
+  if (!made) return;
+  const auto & step = *made;
+  phase("PICK_LIFT");
   std::string reason;
   if (!capture_arm_joints()) return;
   if (!context_.ready(reason) || !executor_.ready(MotionSequence{"", "", "", {step}, ""}, reason) ||
@@ -351,6 +379,55 @@ void PickCupMotion::lift_by_line(const std::string & why) {
       why.c_str());
   direct_failure_ += why;
   linear("PICK_LIFT", lift_target_);
+}
+
+void PickCupMotion::lift_into_handover() {
+  auto lifting = lift_step();
+  if (!lifting) return;
+  lifting->exit_along_line = true; // Straight up to the lift end, then on into the handover.
+  std::vector<Step> steps = {*lifting};
+  steps.insert(steps.end(), handover_steps_.begin(), handover_steps_.end());
+  phase("PICK_TO_HANDOVER");
+  if (!capture_arm_joints(true)) return; // The handover steps move both arms.
+  std::string reason;
+  if (!context_.ready(reason) || !executor_.ready(MotionSequence{"", "", "", steps, ""}, reason)) {
+    no_blend("not ready: " + reason);
+    return;
+  }
+  if (!executor_.start_sequence(steps)) {
+    no_blend("not started: " + executor_.result().detail);
+    return;
+  }
+  moving_ = true;
+}
+
+void PickCupMotion::no_blend(const std::string & why) {
+  RCLCPP_WARN(rclcpp::get_logger("handover_demo.cup"),
+      "Cup lift does not blend into the handover: %s", why.c_str());
+  handover_steps_.clear();
+  phase("PICK_HANDOVER_REVOKE"); // Receiver contact off again before the plain lift.
+  scene_pending_ = scene_.apply(make_cup_contact_scene(robot_, handover_receiver_, false));
+  if (!scene_pending_) {
+    fail("SCENE_UNAVAILABLE", "Cannot revoke receiver contact with the cup");
+  }
+}
+
+void PickCupMotion::finish_blend() {
+  // The place target is the planned lift end the path passed, never a guess.
+  const auto lifted = executor_.planned_step_end("PICK_LIFT", arm_);
+  if (!lifted || lifted->size() != robot_.arms.at(arm_).joints.size()) {
+    fail("PICK_RECORD_MISSING",
+        "PICK_TO_HANDOVER: planned lift end joints unavailable; the cup has no place target");
+    return;
+  }
+  record_pick(*lifted);
+  continued_ = true;
+  at_observation_pose_ = true;
+  result_.state = "SUCCEEDED";
+  result_.sequence_completed = true;
+  result_.detail = "Cup grasped, lifted and the " + handover_receiver_ +
+      " hand inserted in one path; holding is not sensor-verified";
+  phase("PICK_COMPLETE");
 }
 
 void PickCupMotion::finish_approach() {
@@ -446,7 +523,14 @@ void PickCupMotion::tick() {
       start_continuous();
     } else if (phase_ == "PICK_STEP_SCENE") {
       move("PICK_PREGRASP", pregrasp_);
-    } else if (phase_ == "PICK_ATTACH") {
+    } else if (phase_ == "PICK_ATTACH" && !handover_steps_.empty()) {
+      // Receiver contact first, as the separate handover does before its path.
+      phase("PICK_HANDOVER_SCENE");
+      scene_pending_ = scene_.apply(make_cup_contact_scene(robot_, handover_receiver_));
+      if (!scene_pending_) fail("SCENE_UNAVAILABLE", "Cannot allow receiver contact with the cup");
+    } else if (phase_ == "PICK_HANDOVER_SCENE") {
+      lift_into_handover();
+    } else if (phase_ == "PICK_ATTACH" || phase_ == "PICK_HANDOVER_REVOKE") {
       lift();
     }
     return;
@@ -476,6 +560,11 @@ void PickCupMotion::tick() {
       if (phase_ == "PICK_PREGRASP" && r.state == ExecutionState::Failed && arm_unmoved()) {
         direct_failure_ += "; direct PTP failed first: " + r.detail;
         clear_above();
+        return;
+      }
+      // Blended path rejected before motion: contact revoked, then the plain lift.
+      if (phase_ == "PICK_TO_HANDOVER" && r.state == ExecutionState::Failed && arm_unmoved()) {
+        no_blend("failed before motion: " + r.detail);
         return;
       }
       // Joint-line lift rejected before motion: the old Pilz LIN.
@@ -514,6 +603,8 @@ void PickCupMotion::tick() {
       close_gripper();
     } else if (phase_ == "PICK_CLOSE") {
       attach_cup();
+    } else if (phase_ == "PICK_TO_HANDOVER") {
+      finish_blend();
     } else if (phase_ == "PICK_LIFT") {
       record_pick();
       at_observation_pose_ = true;

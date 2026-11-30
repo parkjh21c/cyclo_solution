@@ -8,6 +8,7 @@ namespace demo_1f {
 // MoveIt's attached cup moves to the receiver before the release. Preview never moves.
 // cup_handover_continuous (left giver): cup_ready + *_continuous insert as one smoothed path;
 // rejected before motion -> contact revoked, then the separate steps above.
+// Demo blend: the pick ran those steps after its lift; begin_after_insert() starts at the grasp.
 class CupHandoverMotion final : public CupMotion {
 public:
   CupHandoverMotion(const Config & robot,
@@ -26,6 +27,8 @@ public:
       bool execute = true) override;
   void tick() override;
   void cancel() override;
+  std::vector<Step> continuous_steps(std::string & reason) const override;
+  void begin_after_insert() override; // Receiver contact was allowed by the pick.
 
 private:
   const char * initial_phase() const override {
@@ -42,7 +45,6 @@ private:
   void finish_sequence(const std::string & next);
   bool apply_swap_scene();
   void finish_cancelled();
-  std::vector<Step> continuous_steps(std::string & reason) const;
   void start_continuous();
   void finish_continuous();
   void fall_back(const std::string & why);

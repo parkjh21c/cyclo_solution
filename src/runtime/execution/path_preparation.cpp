@@ -54,10 +54,18 @@ bool TrajectoryExecutor::start_sequence(const std::vector<Step> & steps) {
         return (step.type == "pose" || step.type == "linear") &&
                step.arm == steps.front().arm && step.tcp_path_margin <= 0;
       });
+  // Mixed: one arm's straight pose step first (the cup lift), then coordinated joint lines.
+  const bool mixed = steps.size() > 1 && steps.front().type == "pose" &&
+      steps.front().endpoints_only && steps.front().tcp_path_margin <= 0 &&
+      config_.arms.count(steps.front().arm) &&
+      std::all_of(steps.begin() + 1, steps.end(), [](const Step & step) {
+        return (step.type == "dual_joint" || step.type == "dual_joint_gripper") && step.joint_line;
+      });
   for (const auto & step : steps) {
-    if (!one_arm && step.type != "dual_joint" && step.type != "dual_joint_gripper" &&
+    if (!one_arm && !mixed && step.type != "dual_joint" && step.type != "dual_joint_gripper" &&
         !(steps.size() == 1 && step.type == "joint_gripper")) {
-      reason = "Continuous paths accept coordinated arm moves or one arm's pose/LIN chain only";
+      reason = "Continuous paths accept coordinated arm moves, one arm's pose/LIN chain, or one "
+               "straight pose step followed by joint lines only";
     }
   }
   if (!config_.smooth_motion || !robot_model_ || !reason.empty() || !context_.ready(reason)) {
@@ -470,5 +478,28 @@ void TrajectoryExecutor::update_path_phase(const std::shared_ptr<Operation> & op
   }
   op->progress_point = best;
   op->result.phase = op->steps.at(op->path.point_steps.at(best)).name;
+}
+
+std::optional<std::vector<double>> TrajectoryExecutor::planned_step_end(
+    const std::string & step, const std::string & arm) const {
+  const auto op = operation_;
+  const auto settings = config_.arms.find(arm);
+  if (!op || settings == config_.arms.end() || op->planned_segments.size() != op->steps.size()) {
+    return std::nullopt;
+  }
+  for (size_t i = 0; i < op->steps.size(); ++i) {
+    if (op->steps[i].name != step) continue;
+    // The segment's last planned point is a smoothing knot: the path passes it exactly.
+    const auto & segment = op->planned_segments[i].joint_trajectory;
+    if (segment.points.empty()) return std::nullopt;
+    std::vector<double> values;
+    for (const auto & name : settings->second.joints) {
+      const auto found = std::find(segment.joint_names.begin(), segment.joint_names.end(), name);
+      if (found == segment.joint_names.end()) return std::nullopt;
+      values.push_back(segment.points.back().positions.at(found - segment.joint_names.begin()));
+    }
+    return values;
+  }
+  return std::nullopt;
 }
 } // namespace demo_1f

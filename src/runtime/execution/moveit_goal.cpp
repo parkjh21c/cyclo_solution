@@ -272,19 +272,8 @@ void TrajectoryExecutor::send_move(const std::shared_ptr<Operation> & op, bool p
     }
   }
   if (plan_only && !op->steps.empty() && step.joint_line && !op->line_replan) {
-    const auto * group = robot_model_ ? robot_model_->getJointModelGroup(config_.coordinated_group)
-                                      : nullptr;
-    if (!group) throw std::runtime_error("Joint line needs the coordinated group model");
-    std::vector<std::string> names;
-    for (const auto * joint : group->getActiveJointModels()) {
-      for (const auto & name : joint->getVariableNames()) names.push_back(name);
-    }
+    const auto names = coordinated_variables();
     for (const auto & [side, settings] : config_.arms) {
-      for (const auto & name : settings.joints) {
-        if (std::find(names.begin(), names.end(), name) == names.end()) {
-          throw std::runtime_error("Joint line group lacks " + side + " arm joint " + name);
-        }
-      }
       if (move_gripper && side == step.arm &&
           std::find(names.begin(), names.end(), settings.gripper_joint) == names.end()) {
         throw std::runtime_error("Joint line group lacks commanded gripper " +
@@ -404,11 +393,65 @@ void TrajectoryExecutor::send_move(const std::shared_ptr<Operation> & op, bool p
       })
                 : std::function<void(const Move::Result &)>{});
 }
+std::vector<std::string> TrajectoryExecutor::coordinated_variables() const {
+  const auto * group = robot_model_ ? robot_model_->getJointModelGroup(config_.coordinated_group)
+                                    : nullptr;
+  if (!group) throw std::runtime_error("Joint line needs the coordinated group model");
+  std::vector<std::string> names;
+  for (const auto * joint : group->getActiveJointModels()) {
+    for (const auto & name : joint->getVariableNames()) names.push_back(name);
+  }
+  for (const auto & [side, settings] : config_.arms) {
+    for (const auto & name : settings.joints) {
+      if (std::find(names.begin(), names.end(), name) == names.end()) {
+        throw std::runtime_error("Joint line group lacks " + side + " arm joint " + name);
+      }
+    }
+  }
+  return names;
+}
+
+moveit_msgs::msg::RobotTrajectory TrajectoryExecutor::widen_to_coordinated(
+    const Operation & op, const moveit_msgs::msg::RobotTrajectory & planned) const {
+  const auto & source = planned.joint_trajectory;
+  const auto & start = op.planned_start.joint_state; // Still this segment's start here.
+  const auto names = coordinated_variables();
+  for (const auto & name : source.joint_names) {
+    if (std::find(names.begin(), names.end(), name) == names.end()) {
+      throw std::runtime_error("Pose segment moves " + name + " outside the coordinated group");
+    }
+  }
+  moveit_msgs::msg::RobotTrajectory wide;
+  wide.joint_trajectory.joint_names = names;
+  for (const auto & point : source.points) {
+    trajectory_msgs::msg::JointTrajectoryPoint row;
+    row.time_from_start = point.time_from_start;
+    for (const auto & name : names) {
+      const auto moved = std::find(source.joint_names.begin(), source.joint_names.end(), name);
+      if (moved != source.joint_names.end()) {
+        row.positions.push_back(point.positions.at(moved - source.joint_names.begin()));
+        continue;
+      }
+      const auto held = std::find(start.name.begin(), start.name.end(), name);
+      if (held == start.name.end()) throw std::runtime_error("Pose segment start lacks " + name);
+      row.positions.push_back(start.position.at(held - start.name.begin()));
+    }
+    wide.joint_trajectory.points.push_back(std::move(row));
+  }
+  return wide;
+}
+
 void TrajectoryExecutor::accept_segment(const std::shared_ptr<Operation> & op,
     const moveit_msgs::msg::RobotTrajectory & planned) {
-  const auto & trajectory = planned.joint_trajectory;
-  validate_held_arm_path(trajectory, op->steps.at(op->planned_segments.size()), config_);
-  op->planned_segments.push_back(planned);
+  const auto & step = op->steps.at(op->planned_segments.size());
+  const bool widen = op->steps.size() > 1 && step.type == "pose" &&
+      std::any_of(op->steps.begin(), op->steps.end(), [](const Step & other) {
+        return other.type == "dual_joint" || other.type == "dual_joint_gripper";
+      });
+  const auto segment = widen ? widen_to_coordinated(*op, planned) : planned;
+  const auto & trajectory = segment.joint_trajectory;
+  validate_held_arm_path(trajectory, step, config_);
+  op->planned_segments.push_back(segment);
   moveit::core::RobotState state(robot_model_);
   moveit::core::robotStateMsgToRobotState(op->planned_start, state);
   state.setVariablePositions(trajectory.joint_names, trajectory.points.back().positions);

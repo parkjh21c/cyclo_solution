@@ -17,7 +17,7 @@ handover_demo:
       approach_pitch_deg: 15.0 # Fingers tilted down
       close_target: 0.8 # Fingers stop on the cup before this; grasp is not sensor-verified.
       close_duration: 1.0
-      lift_height: 0.04 # Was 0.08; the lift is a checked joint line (LIN only as fallback).
+      lift_height: 0.04 # Demo blend: straight lift, then on into the cup handover; 2 cm exited slowly (2026-11-30).
       lift_speed: 0.42 # (was 0.3) Joint-line lift scales; 0.1/0.05 took 4.3 s for 4 cm (2026-11-26).
       lift_acceleration: 0.56 # (was 0.4) The LIN fallback keeps insert_speed/insert_acceleration.
       place_clearance: 0.005 # /place_cup releases this far above the recorded grasp height.

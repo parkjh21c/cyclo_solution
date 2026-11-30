@@ -10,6 +10,7 @@
 #include "demo_1f/runtime/geometry/tcp_roll.hpp"
 #include "demo_1f/tasks/task_manager.hpp"
 #include <algorithm>
+#include <functional>
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
@@ -303,6 +304,13 @@ public:
     return current;
   }
 
+  std::optional<std::vector<double>> planned_step_end(
+      const std::string & step, const std::string & arm) const override {
+    if (step != "PICK_LIFT" || arm != "left") return std::nullopt;
+    return planned_lift;
+  }
+
+  std::optional<std::vector<double>> planned_lift; // Blended pick: the planned lift end.
   bool stationary = true;
   bool sequence_supported = true;
   int paired_calls = 0;
@@ -2326,6 +2334,178 @@ TEST_F(ApproachFixture, PickContinuousFailureAfterMotionNeverClosesGripper) {
   EXPECT_EQ(executor.steps.back().name, "PICK_INSERT");
 }
 
+// Demo blend: the handover's cup_ready + insert as CupHandoverMotion::continuous_steps gives them.
+std::vector<Step> blend_handover_steps() {
+  Step ready;
+  ready.name = "cup_ready";
+  ready.type = "dual_joint";
+  ready.left_target = {.1};
+  ready.right_target = {.3};
+  ready.joint_line = true;
+  ready.strict_objects = {"demo_place_cup"};
+  Step insert = ready;
+  insert.name = "cup_insert_joint";
+  insert.arm = "right";
+  insert.right_target = {.5};
+  insert.endpoints_only = true;
+  insert.strict_objects.clear();
+  return {ready, insert};
+}
+
+// Right-hand/cup ACM rows of a contact scene: all allowed (true) or all checked (false).
+bool right_contact(const moveit_msgs::msg::PlanningScene & s, bool allowed) {
+  const auto & acm = s.allowed_collision_matrix;
+  if (acm.entry_names.size() < 2 || acm.entry_names[0] != "demo_place_cup") return false;
+  for (size_t i = 1; i < acm.entry_names.size(); ++i) {
+    if (acm.entry_names[i].rfind("gripper_r_", 0) != 0 ||
+        acm.entry_values[0].enabled[i] != allowed) {
+      return false;
+    }
+  }
+  return s.robot_state.attached_collision_objects.empty();
+}
+
+TEST_F(ApproachFixture, PickBlendAllowsReceiverContactThenRunsLiftAndHandoverAsOnePath) {
+  tcp_for_refinement("left");
+  PickCupConfig pc;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  EXPECT_FALSE(pick.continue_into(blend_handover_steps(), "right")); // Only after start().
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  EXPECT_FALSE(pick.continue_into(blend_handover_steps(), "left")); // Not the picking hand.
+  ASSERT_TRUE(pick.continue_into(blend_handover_steps(), "right"));
+  executor.planned_lift = std::vector<double>{.07};
+  for (int i = 0; i < 60 && pick.running(); ++i) {
+    feedback(0);
+    observe("head");
+    complete();
+    pick.tick();
+  }
+  ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
+  EXPECT_TRUE(pick.continued_into_handover());
+  EXPECT_EQ(context->snapshot().phase, "PICK_COMPLETE");
+  ASSERT_EQ(executor.continuous.size(), 1u);
+  const auto & path = executor.continuous[0];
+  ASSERT_EQ(path.size(), 3u);
+  EXPECT_EQ(path[0].name, "PICK_LIFT");
+  EXPECT_EQ(path[0].type, "pose");
+  EXPECT_TRUE(path[0].endpoints_only);  // Still a checked straight joint line...
+  EXPECT_TRUE(path[0].exit_along_line); // ...left without stopping.
+  EXPECT_DOUBLE_EQ(path[0].tcp_line_tolerance, pc.insert_line_tolerance);
+  EXPECT_NEAR(path[0].target[2], executor.steps[2].target[2] + pc.lift_height, 1e-6);
+  EXPECT_EQ(path[1].name, "cup_ready");
+  EXPECT_EQ(path[1].strict_objects, (std::vector<std::string>{"demo_place_cup"}));
+  EXPECT_EQ(path[2].name, "cup_insert_joint");
+  // Scene, finger contact, attach (cup/table allowed), then receiver contact before the path.
+  ASSERT_EQ(scene.scenes.size(), 4u);
+  EXPECT_EQ(scene.scenes[2].robot_state.attached_collision_objects.size(), 1u);
+  EXPECT_TRUE(right_contact(scene.scenes[3], true));
+  ASSERT_TRUE(pick.last_pick());
+  EXPECT_EQ(pick.last_pick()->lifted_joints, std::vector<double>{.07}); // Planned, not measured 0.
+}
+
+TEST_F(ApproachFixture, PickBlendWithoutThePlannedLiftEndFails) {
+  tcp_for_refinement("left");
+  PickCupConfig pc;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  ASSERT_TRUE(pick.continue_into(blend_handover_steps(), "right"));
+  for (int i = 0; i < 60 && pick.running(); ++i) {
+    feedback(0);
+    observe("head");
+    complete();
+    pick.tick();
+  }
+  EXPECT_EQ(pick.result().state, "FAILED");
+  EXPECT_EQ(pick.result().code, "PICK_RECORD_MISSING");
+  EXPECT_FALSE(pick.continued_into_handover());
+  EXPECT_FALSE(pick.last_pick()); // No guessed place target.
+}
+
+TEST_F(ApproachFixture, PickBlendRejectedBeforeMotionRevokesContactAndLiftsAlone) {
+  tcp_for_refinement("left");
+  PickCupConfig pc;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  ASSERT_TRUE(pick.continue_into(blend_handover_steps(), "right"));
+  bool rejected = false;
+  for (int i = 0; i < 80 && pick.running(); ++i) {
+    feedback(0);
+    observe("head");
+    if (!rejected && executor.continuous.size() == 1 &&
+        executor.current.state == ExecutionState::Running) {
+      executor.current = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", "cup_ready: collision"};
+      rejected = true;
+    } else {
+      complete();
+    }
+    pick.tick();
+  }
+  ASSERT_TRUE(rejected);
+  ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
+  EXPECT_FALSE(pick.continued_into_handover());
+  ASSERT_EQ(executor.continuous.size(), 2u);
+  ASSERT_EQ(executor.continuous[1].size(), 1u); // The plain lift.
+  EXPECT_EQ(executor.continuous[1][0].name, "PICK_LIFT");
+  EXPECT_FALSE(executor.continuous[1][0].exit_along_line);
+  ASSERT_EQ(scene.scenes.size(), 5u);
+  EXPECT_TRUE(right_contact(scene.scenes[3], true));
+  EXPECT_TRUE(right_contact(scene.scenes[4], false)); // Revoked before the plain lift.
+  ASSERT_TRUE(pick.last_pick());
+  EXPECT_EQ(pick.last_pick()->lifted_joints, std::vector<double>{0}); // Measured.
+}
+
+TEST_F(ApproachFixture, PickBlendNotStartedRevokesContactAndLiftsAlone) {
+  tcp_for_refinement("left");
+  executor.sequence_supported = false; // Nothing starts: the plain lift then falls back to LIN.
+  PickCupConfig pc;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  ASSERT_TRUE(pick.continue_into(blend_handover_steps(), "right"));
+  for (int i = 0; i < 80 && pick.running(); ++i) {
+    feedback(0);
+    observe("head");
+    complete();
+    pick.tick();
+  }
+  ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
+  EXPECT_FALSE(pick.continued_into_handover());
+  ASSERT_EQ(scene.scenes.size(), 5u);
+  EXPECT_TRUE(right_contact(scene.scenes[4], false));
+  EXPECT_EQ(executor.steps.back().name, "PICK_LIFT");
+  EXPECT_EQ(executor.steps.back().type, "linear");
+}
+
+TEST_F(ApproachFixture, PickBlendFailureAfterMotionStopsWithoutFallback) {
+  tcp_for_refinement("left");
+  PickCupConfig pc;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  ASSERT_TRUE(pick.continue_into(blend_handover_steps(), "right"));
+  for (int i = 0; i < 80 && pick.running(); ++i) {
+    feedback(0);
+    observe("head");
+    if (executor.continuous.size() == 1 && executor.current.state == ExecutionState::Running) {
+      arm_joint = .1; // The right arm left its start.
+      feedback(0);
+      executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "controller aborted"};
+      pick.tick();
+      break;
+    }
+    complete();
+    pick.tick();
+  }
+  EXPECT_EQ(pick.result().state, "FAILED");
+  EXPECT_EQ(pick.result().code, "EXECUTION_FAILED");
+  EXPECT_FALSE(pick.continued_into_handover());
+  EXPECT_EQ(executor.continuous.size(), 1u);
+  EXPECT_EQ(scene.scenes.size(), 4u); // No revoke and no lift after motion.
+}
+
 TEST(PickGeometry, InsertKeepsMeasuredOrientationAndGraspHeight) {
   PickCupConfig c;
   geometry_msgs::msg::Pose pregrasp;
@@ -2767,6 +2947,37 @@ TEST_F(ContinuousHandoverFixture, FailureAfterMotionNeverClosesOrSwapsTheCup) {
   EXPECT_EQ(step_names(), (std::vector<std::string>{"cup_ready", "cup_insert_joint"}));
   ASSERT_EQ(scene.scenes.size(), 1u); // Only the contact allowance; the cup stays on the giver.
   EXPECT_TRUE(scene.scenes[0].robot_state.attached_collision_objects.empty());
+}
+
+TEST_F(ContinuousHandoverFixture, ContinuousStepsAreOfferedOnlyWhenEnabled) {
+  CupHandoverMotion motion(robot, config, *context, executor, scene, "left");
+  std::string reason;
+  const auto steps = motion.continuous_steps(reason);
+  ASSERT_EQ(steps.size(), 2u) << reason;
+  EXPECT_EQ(steps[0].name, "cup_ready");
+  EXPECT_EQ(steps[1].name, "cup_insert_joint");
+  EXPECT_TRUE(steps[1].endpoints_only);
+  robot.cup_handover_continuous = false;
+  EXPECT_TRUE(motion.continuous_steps(reason).empty());
+  EXPECT_EQ(reason, "disabled");
+}
+
+TEST_F(ContinuousHandoverFixture, AfterInsertStartsAtTheGraspWithoutContactSceneOrPath) {
+  CupHandoverMotion motion(robot, config, *context, executor, scene, "left");
+  motion.begin_after_insert(); // Before start(): ignored, start() resets the motion.
+  std::string reason;
+  ASSERT_TRUE(motion.start("left", "cup", reason)) << reason;
+  motion.begin_after_insert();
+  run(motion);
+  ASSERT_TRUE(motion.result().sequence_completed) << motion.result().detail;
+  EXPECT_TRUE(executor.continuous.empty());
+  EXPECT_EQ(step_names(), (std::vector<std::string>{"receiver_close", "giver_release",
+                              "cup_retreat"})); // No cup_ready, no LIN insert.
+  // Detach and attach only: the pick already allowed receiver contact.
+  ASSERT_EQ(scene.scenes.size(), 2u);
+  EXPECT_EQ(steps_at_scene, (std::vector<size_t>{1, 1}));
+  EXPECT_EQ(scene.scenes[1].robot_state.attached_collision_objects.at(0).link_name,
+      robot.arms.at("right").tcp);
 }
 
 TEST_F(ContinuousHandoverFixture, CancelDuringThePathNeverClosesOrSwapsTheCup) {
@@ -3449,6 +3660,438 @@ TEST_F(CupPourFixture, CancelDuringRoundTripNeverStartsTheAfterSequence) {
   EXPECT_EQ(pour.result().state, "CANCELLED");
   EXPECT_FALSE(pour.result().sequence_completed);
   EXPECT_EQ(executor.steps.size(), 2u);
+}
+
+geometry_msgs::msg::Pose hold_pose() {
+  geometry_msgs::msg::Pose tcp;
+  tcp.position.x = .38;
+  tcp.position.y = .04;
+  tcp.position.z = 1.0;
+  tcp.orientation.x = .5;
+  tcp.orientation.y = -.5;
+  tcp.orientation.z = .5;
+  tcp.orientation.w = .5;
+  return tcp;
+}
+
+geometry_msgs::msg::Pose basket_at(double x, double y, double z, double yaw_deg) {
+  geometry_msgs::msg::Pose basket;
+  basket.position.x = x;
+  basket.position.y = y;
+  basket.position.z = z;
+  basket.orientation.z = std::sin(yaw_deg * M_PI / 360);
+  basket.orientation.w = std::cos(yaw_deg * M_PI / 360);
+  return basket;
+}
+
+tf2::Vector3 vec(const geometry_msgs::msg::Point & p) {
+  return {p.x, p.y, p.z};
+}
+
+// Lip in base_link for a TCP pose, from the plan's lip offset in the TCP frame.
+tf2::Vector3 lip_at(const PourSweepPlan & plan, const tf2::Vector3 & p, const tf2::Quaternion & q) {
+  return p + tf2::quatRotate(q, tf2::Vector3(plan.lip_in_tcp.x, plan.lip_in_tcp.y, plan.lip_in_tcp.z));
+}
+
+tf2::Vector3 lip_at(const PourSweepPlan & plan, const geometry_msgs::msg::Pose & pose) {
+  tf2::Quaternion q;
+  tf2::fromMsg(pose.orientation, q);
+  return lip_at(plan, vec(pose.position), q);
+}
+
+PourConfig sweep_config() {
+  PourConfig pc;
+  pc.sweep_enabled = true;
+  return pc;
+}
+
+TEST(PourGeometry, SweepPutsTheLipOnTheStartAndEndTargets) {
+  const auto pc = sweep_config();
+  for (const auto & basket : {basket_at(.412, -.247, .725, 90), basket_at(.512, -.264, .727, 0)}) {
+    std::string reason;
+    const auto plan = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+    ASSERT_TRUE(plan) << reason;
+    const double height = basket.position.z + pc.wall_height + pc.clearance;
+    EXPECT_NEAR(plan->start_lip.z, height, 1e-9);
+    EXPECT_NEAR(plan->end_lip.z, height, 1e-9);
+    EXPECT_GT(plan->start_lip.y, plan->end_lip.y + .05); // Sweeps robot left to right.
+    EXPECT_LT((lip_at(*plan, plan->tilted) - vec(plan->start_lip)).length(), 1e-3);
+    ASSERT_EQ(plan->ends.size(), 1u + pc.fallback_angles_deg.size());
+    ASSERT_EQ(plan->end_angles, (std::vector<double>{130, 115, 100}));
+    for (const auto & end : plan->ends) {
+      EXPECT_LT((lip_at(*plan, end) - vec(plan->end_lip)).length(), 1e-3);
+    }
+    // Upright start: the hand turned as the round trip turns it, start TCP below above by raise.
+    EXPECT_NEAR(plan->above.position.z - plan->lowered.position.z, plan->raise, 1e-9);
+    EXPECT_NEAR(plan->lowered.position.x, plan->tilted.position.x, 1e-9);
+    for (size_t i = 0; i < plan->ends.size(); ++i) {
+      EXPECT_NEAR(plan->uprights[i].position.x, plan->ends[i].position.x, 1e-9);
+      EXPECT_NEAR(plan->uprights[i].position.y, plan->ends[i].position.y, 1e-9);
+      EXPECT_NEAR(plan->uprights[i].position.z, plan->ends[i].position.z, 1e-9);
+      EXPECT_GE(plan->end_raises[i], 0.0);
+    }
+  }
+}
+
+TEST(PourGeometry, SweepLipStaysNearTheLineBetweenTheTargets) {
+  const auto pc = sweep_config();
+  std::string reason;
+  const auto plan = plan_pour_sweep(hold_pose(), basket_at(.412, -.247, .725, 90), .165, pc, reason);
+  ASSERT_TRUE(plan) << reason;
+  const auto a = vec(plan->start_lip), b = vec(plan->end_lip);
+  const auto line = (b - a).normalized();
+  const double floor = a.z() - .01;
+  tf2::Quaternion qs, qe;
+  tf2::fromMsg(plan->tilted.orientation, qs);
+  for (const auto & end : plan->ends) {
+    tf2::fromMsg(end.orientation, qe);
+    // Pilz LIN: TCP position on a line, orientation by slerp.
+    for (int i = 0; i <= 10; ++i) {
+      const double u = i / 10.0;
+      const auto p = vec(plan->tilted.position).lerp(vec(end.position), u);
+      const auto lip = lip_at(*plan, p, qs.slerp(qe, u));
+      const auto along = (lip - a).dot(line);
+      EXPECT_LT((lip - a - line * along).length(), .01) << "u=" << u;
+      EXPECT_GE(lip.z(), floor) << "u=" << u;
+    }
+  }
+}
+
+TEST(PourGeometry, SweepKeepsBothTargetsInsideARotatedBasket) {
+  auto pc = sweep_config();
+  pc.sweep_start_shift = .15;
+  pc.sweep_end_shift = -.15;
+  for (double yaw : {0., 30., 90.}) {
+    const auto basket = basket_at(.45, -.25, .72, yaw);
+    std::string reason;
+    const auto plan = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+    ASSERT_TRUE(plan) << reason;
+    EXPECT_TRUE(plan->start_clamped) << yaw;
+    EXPECT_TRUE(plan->end_clamped) << yaw;
+    const double c = std::cos(yaw * M_PI / 180), s = std::sin(yaw * M_PI / 180);
+    for (const auto & lip : {plan->start_lip, plan->end_lip}) {
+      const double dx = lip.x - basket.position.x, dy = lip.y - basket.position.y;
+      EXPECT_LE(std::abs(dx * c + dy * s), pc.inner_length / 2 - pc.inner_margin + 1e-9) << yaw;
+      EXPECT_LE(std::abs(-dx * s + dy * c), pc.inner_width / 2 - pc.inner_margin + 1e-9) << yaw;
+    }
+  }
+  pc.sweep_start_shift = 0; // Center: never clamped.
+  std::string reason;
+  const auto plan = plan_pour_sweep(hold_pose(), basket_at(.45, -.25, .72, 30), .165, pc, reason);
+  ASSERT_TRUE(plan) << reason;
+  EXPECT_FALSE(plan->start_clamped);
+}
+
+TEST(PourGeometry, SweepSettingsDoNotChangeTheRoundTripPlan) {
+  PourConfig off;
+  auto on = sweep_config();
+  on.sweep_end_shift = -.08;
+  std::string reason;
+  const auto basket = basket_at(.412, -.247, .725, 90);
+  const auto a = plan_pour(hold_pose(), basket, .165, off, reason);
+  const auto b = plan_pour(hold_pose(), basket, .165, on, reason);
+  ASSERT_TRUE(a && b) << reason;
+  EXPECT_EQ(a->tilted, b->tilted);
+  EXPECT_EQ(a->above, b->above);
+  EXPECT_EQ(a->fallbacks, b->fallbacks);
+}
+
+TEST(PourConfig, SweepValidationAndLoading) {
+  EXPECT_FALSE(PourConfig{}.sweep_enabled); // Code default: the round trip.
+  EXPECT_TRUE(sweep_config().validate().empty());
+  const auto rejected = [](const std::function<void(PourConfig &)> & change) {
+    auto c = sweep_config();
+    change(c);
+    return !c.validate().empty();
+  };
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_start_angle_deg = 131; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_start_angle_deg = 5; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.fallback_angles_deg = {115, 95}; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_start_shift = .16; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_end_shift = -.16; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_speed = 0; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_speed = 1.1; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_acceleration = 0; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_hold = -.1; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_hold = 31; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) {
+    c.sweep_hold = std::numeric_limits<double>::quiet_NaN();
+  }));
+  EXPECT_FALSE(rejected([](PourConfig & c) { c.fallback_angles_deg = {115, 100}; }));
+  EXPECT_FALSE(rejected([](PourConfig & c) { c.design_angle_deg = 120; })); // Unused in sweep.
+  PourConfig off; // The round trip ignores the sweep angle relations.
+  off.sweep_start_angle_deg = 150;
+  EXPECT_TRUE(off.validate().empty());
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({rclcpp::Parameter("pour.sweep_enabled", true),
+      rclcpp::Parameter("pour.sweep_end_shift", -.1), rclcpp::Parameter("pour.sweep_hold", .5)});
+  auto node = std::make_shared<rclcpp::Node>("pour_sweep_override", options);
+  const auto loaded = load_pour_config(*node);
+  EXPECT_TRUE(loaded.sweep_enabled);
+  EXPECT_DOUBLE_EQ(loaded.sweep_end_shift, -.1);
+  EXPECT_DOUBLE_EQ(loaded.sweep_hold, .5);
+  EXPECT_DOUBLE_EQ(loaded.sweep_start_angle_deg, 100);
+  EXPECT_TRUE(node->describe_parameter("pour.sweep_enabled").read_only);
+  rclcpp::NodeOptions bad;
+  bad.parameter_overrides({rclcpp::Parameter("pour.sweep_enabled", true),
+      rclcpp::Parameter("pour.sweep_start_angle_deg", 140.)});
+  auto bad_node = std::make_shared<rclcpp::Node>("pour_sweep_invalid", bad);
+  EXPECT_THROW(load_pour_config(*bad_node), std::invalid_argument);
+}
+
+class CupSweepFixture : public CupPourFixture {
+protected:
+  void SetUp() override {
+    CupPourFixture::SetUp();
+    pc.sweep_enabled = true;
+  }
+
+  std::optional<PourSweepPlan> expected_plan() {
+    geometry_msgs::msg::PoseStamped b;
+    b.pose.position.x = .412;
+    b.pose.position.y = -.247;
+    b.pose.position.z = .725;
+    b.pose.orientation.w = 1;
+    std::string reason;
+    return plan_pour_sweep(hold_pose(), b.pose, config.cup_height, pc, reason);
+  }
+
+  std::vector<std::string> names() const {
+    std::vector<std::string> out;
+    for (const auto & step : executor.steps) out.push_back(step.name);
+    return out;
+  }
+
+  void move_right_arm() {
+    sensor_msgs::msg::JointState moved;
+    moved.header.stamp = node->now();
+    moved.name = {robot.arms.at("right").joints[0]};
+    moved.position = {.2};
+    moved.velocity = {0};
+    context->observe_joints(moved);
+  }
+
+  // Fails the running step named `name` on its first `count` starts; completes the others.
+  void run_failing(CupPourMotion & pour, const std::string & name, int count,
+      const std::string & code = "PATH_PREPARATION_FAILED") {
+    int failed = 0;
+    for (int i = 0; i < 80 && pour.running(); ++i) {
+      feedback();
+      if (executor.current.state == ExecutionState::Running && executor.steps.back().name == name &&
+          failed < count) {
+        ++failed;
+        executor.current = {ExecutionState::Failed, code, "failure " + std::to_string(failed)};
+      } else {
+        complete();
+      }
+      pour.tick();
+    }
+  }
+};
+
+TEST_F(CupSweepFixture, SweepsAsOneChainThenHoldsAndReturnsDirectly) {
+  basket();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run(pour);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  EXPECT_TRUE(executor.round_trips.empty());
+  ASSERT_EQ(executor.continuous.size(), 1u);
+  ASSERT_EQ(executor.continuous.front().size(), 2u);
+  std::vector<std::string> expected = {"pour_above"};
+  if (plan->raise > 0) expected.push_back("pour_lower");
+  for (const char * name : {"pour_tilt", "pour_sweep", "pour_hold", "pour_return"}) {
+    expected.push_back(name);
+  }
+  EXPECT_EQ(names(), expected);
+  const auto & chain = executor.continuous.front();
+  EXPECT_EQ(chain[0].name, "pour_tilt");
+  EXPECT_EQ(chain[0].type, "linear");
+  EXPECT_DOUBLE_EQ(chain[0].velocity_scale, pc.tilt_speed);
+  EXPECT_DOUBLE_EQ(chain[0].acceleration_scale, pc.tilt_acceleration);
+  EXPECT_NEAR(chain[0].target[0], plan->tilted.position.x, 1e-6);
+  EXPECT_NEAR(chain[0].target[1], plan->tilted.position.y, 1e-6);
+  EXPECT_EQ(chain[1].name, "pour_sweep");
+  EXPECT_EQ(chain[1].type, "linear");
+  EXPECT_DOUBLE_EQ(chain[1].velocity_scale, pc.sweep_speed);
+  EXPECT_DOUBLE_EQ(chain[1].acceleration_scale, pc.sweep_acceleration);
+  EXPECT_NEAR(chain[1].target[0], plan->ends[0].position.x, 1e-6);
+  EXPECT_NEAR(chain[1].target[1], plan->ends[0].position.y, 1e-6);
+  EXPECT_NEAR(chain[1].target[2], plan->ends[0].position.z, 1e-6);
+  const auto hold = std::find_if(executor.steps.begin(), executor.steps.end(),
+      [](const Step & s) { return s.name == "pour_hold"; });
+  ASSERT_NE(hold, executor.steps.end());
+  EXPECT_DOUBLE_EQ(hold->duration, pc.sweep_hold);
+  EXPECT_EQ(executor.steps.back().type, "joint");
+  EXPECT_EQ(executor.steps.back().target, std::vector<double>{0.0}); // Start joints.
+  EXPECT_EQ(context->snapshot().phase, "CUP_POUR_COMPLETE");
+  EXPECT_NE(pour.result().detail.find("100 -> 130"), std::string::npos) << pour.result().detail;
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(CupSweepFixture, TheChainIsTickedByThePour) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 60 && executor.continuous.empty(); ++i) {
+    feedback();
+    complete();
+    pour.tick();
+  }
+  ASSERT_EQ(executor.continuous.size(), 1u);
+  const int before = executor.ticks;
+  pour.tick();
+  pour.tick();
+  EXPECT_GE(executor.ticks, before + 2);
+  EXPECT_TRUE(pour.running());
+}
+
+TEST_F(CupSweepFixture, ChainFailureBeforeMotionRetriesSmallerEndAngles) {
+  basket();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_sweep", 2);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  ASSERT_EQ(executor.continuous.size(), 3u);
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_NEAR(executor.continuous[i][1].target[2], plan->ends[i].position.z, 1e-6);
+    EXPECT_EQ(executor.continuous[i][0].target, executor.continuous[0][0].target); // Same start.
+  }
+  const auto & detail = pour.result().detail;
+  EXPECT_NE(detail.find("100 -> 100"), std::string::npos) << detail;
+  EXPECT_NE(detail.find("130 deg sweep failed before moving (failure 1)"), std::string::npos)
+      << detail;
+  EXPECT_NE(detail.find("115 deg sweep failed before moving (failure 2)"), std::string::npos)
+      << detail;
+  EXPECT_EQ(executor.steps.back().name, "pour_return");
+}
+
+TEST_F(CupSweepFixture, ChainStopsWhenEveryEndAngleFails) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_sweep", 99);
+  EXPECT_EQ(pour.result().state, "FAILED");
+  EXPECT_EQ(executor.continuous.size(), 3u);
+  EXPECT_EQ(executor.steps.back().name, "pour_sweep"); // Never holds or returns.
+}
+
+TEST_F(CupSweepFixture, ChainFailureAfterTheArmMovedIsNotRetried) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 80 && pour.running(); ++i) {
+    feedback();
+    if (executor.current.state == ExecutionState::Running &&
+        executor.steps.back().name == "pour_sweep") {
+      move_right_arm();
+      executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "tracking error"};
+      pour.tick();
+      break;
+    }
+    complete();
+    pour.tick();
+  }
+  EXPECT_EQ(pour.result().state, "FAILED");
+  EXPECT_EQ(executor.continuous.size(), 1u);
+  EXPECT_EQ(executor.steps.back().name, "pour_sweep");
+}
+
+TEST_F(CupSweepFixture, ReturnFailureBeforeMotionStandsTheCupUpFirst) {
+  basket();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_return", 1);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  auto all = names();
+  const auto hold = std::find(all.begin(), all.end(), "pour_hold");
+  ASSERT_NE(hold, all.end());
+  std::vector<std::string> tail(hold, all.end());
+  std::vector<std::string> expected = {"pour_hold", "pour_return", "pour_untilt"};
+  if (plan->end_raises[0] > 0) expected.push_back("pour_raise");
+  expected.push_back("pour_return");
+  EXPECT_EQ(tail, expected);
+  const auto untilt = std::find_if(executor.steps.begin(), executor.steps.end(),
+      [](const Step & s) { return s.name == "pour_untilt"; });
+  ASSERT_NE(untilt, executor.steps.end());
+  EXPECT_EQ(untilt->type, "linear");
+  EXPECT_DOUBLE_EQ(untilt->velocity_scale, pc.tilt_speed);
+  EXPECT_NEAR(untilt->target[0], plan->ends[0].position.x, 1e-6);
+  EXPECT_NEAR(untilt->target[1], plan->ends[0].position.y, 1e-6);
+  EXPECT_NEAR(untilt->target[2], plan->ends[0].position.z, 1e-6);
+  EXPECT_NEAR(untilt->target[6], plan->lowered.orientation.w, 1e-6); // Upright hand.
+  EXPECT_NE(pour.result().detail.find("return fallback"), std::string::npos)
+      << pour.result().detail;
+}
+
+TEST_F(CupSweepFixture, ReturnFailureAfterTheArmMovedFails) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 80 && pour.running(); ++i) {
+    feedback();
+    if (executor.current.state == ExecutionState::Running &&
+        executor.steps.back().name == "pour_return") {
+      move_right_arm();
+      executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "return aborted"};
+      pour.tick();
+      break;
+    }
+    complete();
+    pour.tick();
+  }
+  EXPECT_EQ(pour.result().state, "FAILED");
+  EXPECT_EQ(executor.steps.back().name, "pour_return");
+  const auto all = names();
+  EXPECT_EQ(std::count(all.begin(), all.end(), "pour_untilt"), 0);
+}
+
+TEST_F(CupSweepFixture, CancelDuringTheChainLeavesTheCupTilted) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 60 && executor.continuous.empty(); ++i) {
+    feedback();
+    complete();
+    pour.tick();
+  }
+  ASSERT_EQ(executor.continuous.size(), 1u);
+  pour.cancel();
+  pour.tick();
+  EXPECT_EQ(pour.result().state, "CANCELLED");
+  EXPECT_NE(pour.result().detail.find("cup may still be tilted"), std::string::npos);
+  EXPECT_EQ(executor.steps.back().name, "pour_sweep"); // No hold, untilt or return.
+}
+
+TEST_F(CupSweepFixture, PreviewReportsTheSweepEndPose) {
+  basket();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, false)) << reason;
+  pour.tick();
+  EXPECT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  EXPECT_TRUE(executor.steps.empty());
+  const auto & target = pour.approach_target().pose;
+  EXPECT_NEAR(target.position.x, plan->ends[0].position.x, 1e-6);
+  EXPECT_NEAR(target.position.y, plan->ends[0].position.y, 1e-6);
+  EXPECT_NEAR(target.position.z, plan->ends[0].position.z, 1e-6);
+  EXPECT_NEAR(target.orientation.w, plan->ends[0].orientation.w, 1e-6);
 }
 
 TEST_F(ApproachFixture, PickCancelledDuringObservationDoesNotOpenGripper) {

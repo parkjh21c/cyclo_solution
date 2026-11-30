@@ -10,7 +10,7 @@
 ```
 6  /pick_cup        왼손이 컵을 옆에서 잡아 4 cm 들어 올림 (MoveIt 컵 모델을 왼손에 부착)
 7  /handover_cup    왼손 → 오른손 컵 넘김, 끝나면 오른손이 컵을 든 상태로 정지
-8  /pour_cup        오른손이 바구니 위에서 오른쪽 → 왼쪽으로 130° 기울였다가 넘김 자세로 복귀
+8  /pour_cup        오른손이 바구니 위에서 100°로 기울여 오른쪽으로 이동하며 130°까지 붓고 넘김 자세로 복귀
 9  /handover_cup_back  오른손 → 왼손 컵 넘김, 왼손이 컵을 든 채 정지, 오른손은 초기 자세
 0  /place_cup       왼손이 6번에서 집은 자리에 컵을 세우고, 열린 손을 삽입 전 자세로 뺀 채 정지
 ```
@@ -36,6 +36,28 @@ Pilz PTP의 관절 직선 경로는 `basket_table`을 지나므로 메뉴 `1`과
 `basket_wall_y+`에 닿아(t 0.23) 경유 자세 `cup_ready_via`를 거쳤습니다. 낮은 v2 바구니(35 mm)에서는 양팔을
 한 번에 보내는 직선이 사전 충돌 검사와 로봇 실행을 통과했고, 경유보다 자연스러워 경유를 뺐습니다.
 움직이기 전 런타임이 스무딩한 경로 전체를 장면과 대조하므로, 바구니가 다시 높아져 닿으면 움직이지 않고 실패합니다.
+
+## 데모에서 6 → 7 멈춤 없이 잇기 (2026-11-30)
+
+`d`/`l`에서만 씁니다(`demo.blend_cup_lift_into_handover: true`, `cup_handover_continuous: true`일 때).
+메뉴 6, 7 단독 실행은 그대로입니다.
+
+```
+PICK_ATTACH → PICK_HANDOVER_SCENE (오른손–컵 접촉 허용)
+            → PICK_TO_HANDOVER: [PICK_LIFT 4 cm, cup_ready, 오른손 삽입]을 한 궤적으로
+HANDOVER_CUP → CUP_HANDOVER_GRASP (receiver_close부터) → DETACH/ATTACH → release
+```
+
+- 리프트는 지금처럼 관절 직선 + TCP 직선 검사(`exit_along_line`: 끝에서 서지 않고 같은 방향으로 빠져나감).
+  휘는 구간은 `cup_ready`뿐이며, 여기서는 `strict_objects`로 컵 검사가 엄격합니다. 이은 궤적 전체를
+  움직이기 전에 `validate_smooth_path`로 검사합니다.
+- 0번이 쓰는 `lifted_joints`는 계획된 리프트 끝 관절값(`planned_step_end`)입니다. 없으면 PICK_CUP 실패.
+- 움직이기 전 거절: `Cup lift does not blend into the handover: ...` 로그 → `PICK_HANDOVER_REVOKE`로 접촉 허용을
+  되돌림 → 기존 리프트(LIN 대체 포함) → 7번은 평소대로.
+- 움직인 뒤 실패·취소: 그 자리 정지, 자동 복구 없음. 재개(`r`)할 수 없습니다(PICK_CUP을 다시 시작하지 않음).
+- 헤드: `PICK_CUP/PICK_TO_HANDOVER`에서 `look_middle`.
+- 확인 로그: `Cup phase PICK_HANDOVER_SCENE -> PICK_TO_HANDOVER`, `HANDOVER_CUP starts at the grasp`,
+  6→7 멈춤은 `tools/measure_stops.py`.
 
 ## 오른손 → 왼손 컵 넘김 (`/handover_cup_back`)
 
@@ -86,6 +108,13 @@ TCP로 목표를 계산합니다(`pour_geometry.cpp`, 설정은 `config/demo.yam
 | `pour_untilt` | 이번 기울이기의 시작 관절값으로 복귀 | 저장 궤적의 정확한 시간 역전 |
 | `pour_raise` | 내렸을 때만 올림 | Pilz LIN |
 | `pour_return` | 시작할 때의 관절값으로 복귀 | Pilz PTP(관절) |
+
+**sweep 모드** (`pour.sweep_enabled: true`, 2026-11-30 기본): 위 표는 `false`일 때(왕복) 동작입니다. sweep에서는
+`pour_above`(→`pour_lower`) → `pour_tilt`(시작 TCP 고정, 100°) + `pour_sweep`(끝 TCP까지 직선 이동하며 130°로,
+Pilz LIN 위치 직선 + 자세 slerp)을 한 팔 LIN 체인 하나로 연속 실행 → `pour_hold`(`sweep_hold` 1 s) → `pour_return`.
+립 목표는 시작 `sweep_start_shift`(0), 끝 `sweep_end_shift`(−0.12), 둘 다 림 안쪽 clamp. 체인이 움직이기 전 실패하면
+끝 각도 115°, 100°로 재시도하고, `pour_return`이 움직이기 전 실패하면 끝 TCP에서 세우기(`pour_untilt`) → 필요하면
+`pour_raise` → `pour_return`을 다시 합니다. 체인 경로는 스무딩 후 실행 전에 충돌 검사됩니다.
 
 - 계산: 넘김 자세에서 컵 축은 TCP 4 cm 뒤, 컵 바닥은 TCP 12 cm 아래입니다. 130°에서 컵 입구가 바구니 중심에서
   오른쪽 5 cm(`shift: -0.05`), 벽 위 9 cm(`clearance: 0.09`)에 오도록 TCP를 정합니다. 바구니 (0.412, −0.247)에서

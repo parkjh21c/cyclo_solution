@@ -7,6 +7,7 @@ handover_demo:
       withdraw_cup: false # true: lift both hands out of the cup after release, before PICK_CUP.
       prepare_pick_during_refine: true # Next pick observes and plans during REFINE_CUP; moves only after it.
       left_return_after_refine: true # Left arm returns to initial (handover.yaml left_return) after REFINE_CUP.
+      blend_cup_lift_into_handover: true # PICK_CUP lift runs on into cup_ready + right insert (needs cup_handover_continuous).
       # Head pose per task: demo stage names (d) and cup action names (menus 4-0).
       # Unlisted tasks look middle; a pose must be a motion_sequences entry below.
       head_poses:
@@ -14,6 +15,7 @@ handover_demo:
         look_right: [PICK_DYNAMIXEL, POUR_CUP, /pour_cup, PLACE_CUP/PLACE_RETREAT]
         look_left: [APPROACH_CUP, REFINE_CUP, PICK_CUP, PLACE_CUP,
                     /approach_cup, /refine_cup, /pick_cup, /place_cup]
+        look_middle: [PICK_CUP/PICK_TO_HANDOVER] # The blended lift heads into the handover.
     # /pour_cup: targets from the latest /demo/basket_pose (wrist_basket_init), right-hand hold.
     pour:
       angle_deg: 130.0        # Tilt commanded (cup mouth up = 0).
@@ -42,6 +44,15 @@ handover_demo:
       inner_length: 0.300     # Basket inside at the rim (ffw_grasp basket_inner_top).
       inner_width: 0.220
       inner_margin: 0.03      # Lip target kept this far inside the rim for any basket yaw.
+      # Sweep pour (2026-11-30): tilt to the start angle, LIN right while tilting to angle_deg,
+      # hold, then return directly. false = the round trip above (shift, design angle, hold_duration).
+      sweep_enabled: true
+      sweep_start_angle_deg: 100.0 # Tilt at the start lip target; angle_deg/fallbacks are end tilts.
+      sweep_start_shift: 0.0  # Start lip target from the basket center along direction_deg.
+      sweep_end_shift: -0.12  # End lip target (negative = robot right).
+      sweep_speed: 0.3        # pour_sweep LIN velocity scale.
+      sweep_acceleration: 0.15 # pour_sweep LIN acceleration scale.
+      sweep_hold: 1.0         # Pause at the sweep end before the return.
     motion_sequences:
       # From ai_worker origin/feature-demo:
       # ffw_bringup/config/ffw_sg2_rev1_follower/ffw_sg2_follower_custom_positions.yaml

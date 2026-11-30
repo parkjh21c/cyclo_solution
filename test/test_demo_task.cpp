@@ -206,6 +206,25 @@ public:
     result_.state = "SUCCEEDED";
     result_.sequence_completed = true;
   }
+  // Demo blend hooks: handover side offers steps; pick side accepts and reports them.
+  std::vector<Step> offered;
+  bool blendable = false, blend_runs = true; // continue_into accepted / the path then ran.
+  std::vector<std::string> received;
+  std::string receiver;
+  int after_insert = 0;
+  std::vector<Step> continuous_steps(std::string & reason) const override {
+    if (offered.empty()) reason = "test: nothing offered";
+    return offered;
+  }
+  bool continue_into(std::vector<Step> steps, std::string hand) override {
+    if (!blendable) return false;
+    received.clear();
+    for (const auto & step : steps) received.push_back(step.name);
+    receiver = hand;
+    return true;
+  }
+  bool continued_into_handover() const override { return blend_runs && !received.empty(); }
+  void begin_after_insert() override { ++after_insert; }
 protected:
   const char * initial_phase() const override { return "TEST_CUP"; }
   void reset() override { ++runs; }
@@ -226,6 +245,7 @@ protected:
   Head head;
   Side side;
   bool independent = true; // demo.independent_return
+  bool blend = false;      // demo.blend_cup_lift_into_handover (+ its look_middle phase key)
   bool left_return = true;  // demo.left_return_after_refine
   std::string place_sequence; // approach.place_return_sequence
   std::unique_ptr<HandoverMotion> handover;
@@ -274,6 +294,11 @@ protected:
             std::vector<std::string>{"APPROACH_CUP", "REFINE_CUP", "PICK_CUP", "PLACE_CUP",
                 "/approach_cup", "/refine_cup", "/pick_cup", "/place_cup"})};
     if (max_rounds > 0) overrides.emplace_back("demo.max_cell_rounds", max_rounds);
+    if (blend) {
+      overrides.emplace_back("demo.blend_cup_lift_into_handover", true);
+      overrides.emplace_back("demo.head_poses.look_middle",
+          std::vector<std::string>{"PICK_CUP/PICK_TO_HANDOVER"});
+    }
     node = std::make_shared<rclcpp::Node>("demo_task_test",
         rclcpp::NodeOptions().parameter_overrides(overrides));
     config.require_tcp_tf = false;
@@ -398,12 +423,13 @@ protected:
       release_service->send_response(*header, *response);
     }
   }
+  double head_velocity = 0; // head_joint2 feedback (rad/s)
   void pump() {
     sensor_msgs::msg::JointState joints;
     joints.header.stamp = node->now();
-    joints.name = {"left_joint", "right_joint", "left_grip", "right_grip"};
-    joints.position = {0, 0, 0, 0};
-    joints.velocity = {0, 0, 0, 0};
+    joints.name = {"left_joint", "right_joint", "left_grip", "right_grip", "head_joint2"};
+    joints.position = {0, 0, 0, 0, 0};
+    joints.velocity = {0, 0, 0, 0, head_velocity};
     context->observe_joints(joints);
     if (basket_seen) {
       geometry_msgs::msg::PoseStamped basket;
@@ -622,6 +648,21 @@ TEST_F(DemoTest, InitialOnlyNeedsNoPickBackendAndStopsBeforePick) {
   EXPECT_FALSE(send("resume"));
 }
 
+TEST_F(DemoTest, InitialStageWaitsForATurningHeadToStop) {
+  backend.reset();
+  head_velocity = .1; // look_right still turning when the initial stage is due
+  auto goal = send("initial"); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  for (auto end = std::chrono::steady_clock::now() + 300ms; std::chrono::steady_clock::now() < end;)
+    pump();
+  EXPECT_TRUE(executor.executed.empty()); // Not started, not failed.
+  EXPECT_GE(head.cancels, 1);
+  head_velocity = 0;
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_EQ(executor.executed, (std::vector<std::string>{"initial_test"}));
+}
+
 TEST_F(DemoTest, InitialPoseSendsNoHeadCommandAndCancelsTheLiveOne) {
   auto action_client = rclcpp_action::create_client<action::ApproachCup>(node, "/pour_cup");
   ASSERT_TRUE(action_client->wait_for_action_server(2s));
@@ -786,6 +827,101 @@ TEST_F(DemoTest, PlaceRetreatPhaseTurnsTheHeadRightBeforeThePlaceEnds) {
   EXPECT_EQ(head.commands,
       (std::vector<std::string>{"look_right", "look_middle", "look_left", "look_right",
           "look_left", "look_middle", "look_right", "look_middle", "look_left", "look_right"}));
+}
+
+// Head goals of a full demo whose head accepts every command (no PLACE_RETREAT phase).
+const std::vector<std::string> full_demo_head = {"look_right", "look_middle", "look_left",
+    "look_right", "look_left", "look_middle", "look_right", "look_middle", "look_left"};
+
+// demo.blend_cup_lift_into_handover on; /handover_cup offers its path, /pick_cup accepts it.
+class DemoBlendTest : public DemoTest {
+protected:
+  void SetUp() override {
+    blend = true;
+    DemoTest::SetUp();
+    Step ready, insert;
+    ready.name = "cup_ready";
+    insert.name = "cup_insert_joint";
+    handover_cup->offered = {ready, insert};
+    pick_cup->blendable = true;
+  }
+};
+
+TEST_F(DemoBlendTest, PickRunsTheHandoverPathAndHandoverStartsAtTheGrasp) {
+  pick_cup->last_phase = "PICK_TO_HANDOVER";
+  std::vector<std::string> head_at_pick_end;
+  pick_cup->may_finish = [&] {
+    head_at_pick_end = head.commands;
+    return true;
+  };
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success) << result.get().result->message;
+  EXPECT_EQ(pick_cup->received, (std::vector<std::string>{"cup_ready", "cup_insert_joint"}));
+  EXPECT_EQ(pick_cup->receiver, "right");
+  EXPECT_EQ(handover_cup->runs, 1);
+  EXPECT_EQ(handover_cup->after_insert, 1);
+  ASSERT_FALSE(head_at_pick_end.empty());
+  EXPECT_EQ(head_at_pick_end.back(), "look_middle"); // PICK_CUP/PICK_TO_HANDOVER, mid-pick.
+  EXPECT_EQ(head.commands, full_demo_head); // HANDOVER_CUP finds the head already there.
+}
+
+TEST_F(DemoTest, BlendSettingOffKeepsTheSeparateLiftHandoverAndHeadOrder) {
+  Step ready;
+  ready.name = "cup_ready";
+  handover_cup->offered = {ready};
+  pick_cup->blendable = true;
+  pick_cup->last_phase = "PICK_TO_HANDOVER"; // Not a listed head key here.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  EXPECT_TRUE(pick_cup->received.empty());
+  EXPECT_EQ(handover_cup->after_insert, 0);
+  EXPECT_EQ(head.commands, full_demo_head);
+}
+
+TEST_F(DemoBlendTest, NothingOfferedOrNotRunKeepsTheSeparateHandover) {
+  handover_cup->offered.clear(); // e.g. cup_handover_continuous false
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  EXPECT_TRUE(pick_cup->received.empty());
+  EXPECT_EQ(handover_cup->after_insert, 0);
+  Step ready;
+  ready.name = "cup_ready";
+  handover_cup->offered = {ready};
+  pick_cup->blend_runs = false; // Accepted, then rejected before motion: the plain lift ran.
+  auto again = send(); ASSERT_TRUE(again);
+  auto finished = client->async_get_result(again); wait(finished);
+  EXPECT_TRUE(finished.get().result->success);
+  EXPECT_EQ(pick_cup->received, std::vector<std::string>{"cup_ready"});
+  EXPECT_EQ(handover_cup->after_insert, 0);
+}
+
+TEST_F(DemoBlendTest, ResumedHandoverStillStartsAtTheGrasp) {
+  handover_cup->refuse_start = true; // Nothing moved: the demo stops resumable.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->last_completed_stage, "PICK_CUP");
+  handover_cup->refuse_start = false;
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success);
+  EXPECT_EQ(pick_cup->runs, 1); // The cup is never picked again.
+  EXPECT_EQ(handover_cup->after_insert, 1);
+}
+
+TEST_F(DemoBlendTest, BlendedPickFailureStopsWithoutResume) {
+  pick_cup->failures = 1;
+  pick_cup->failure = "EXECUTION_FAILED";
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  EXPECT_FALSE(result.get().result->can_resume); // r never restarts PICK_CUP with the cup up.
+  EXPECT_EQ(pick_cup->runs, 1);
+  EXPECT_EQ(handover_cup->runs, 0);
 }
 
 std::shared_ptr<Pick::Feedback> pick_feedback(

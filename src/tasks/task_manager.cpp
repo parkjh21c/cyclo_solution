@@ -75,6 +75,32 @@ void TaskManager::command_head_at_phase(const std::string & phase) {
   if (head_poses_.count(key)) command_head(key);
 }
 
+bool TaskManager::head_settling() {
+  if (demo_stage_ != "INITIALIZE_ROBOT" && demo_stage_ != "RETURN_INITIAL") return false;
+  std::string moving;
+  for (const auto & [name, joint] : context_.snapshot().joints) {
+    std::string reason;
+    // Stale feedback is left to the start check; only a moving head is waited for.
+    if (name.rfind("head_", 0) == 0 && !context_.joint_stationary(name, joint, reason) &&
+        reason.rfind("Missing fresh", 0) != 0) {
+      moving = reason;
+      break;
+    }
+  }
+  if (moving.empty() || (head_settle_started_ && elapsed(*head_settle_started_) > 3.0)) {
+    head_settle_started_.reset(); // Stopped, or the start check reports it.
+    return false;
+  }
+  if (!head_settle_started_) {
+    head_settle_started_ = Clock::now();
+    cancel_head();
+    RCLCPP_INFO(node_.get_logger(), "%s waits for the head to stop: %s", demo_stage_.c_str(),
+        moving.c_str());
+  }
+  demo_detail_ = "Waiting for the head to stop before " + demo_stage_;
+  return true;
+}
+
 void TaskManager::cancel_head() {
   if (head_) head_->cancel();
   head_last_sent_.clear();

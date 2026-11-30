@@ -25,6 +25,18 @@ public:
   virtual void request_accepted(TimePoint) {}
   virtual void tick() = 0;
   virtual void cancel();
+
+  // Demo PICK_CUP -> HANDOVER_CUP blend; every hook is a no-op unless a motion overrides it.
+  // Handover side: the steps a pick may run right after its lift (empty: why says).
+  virtual std::vector<Step> continuous_steps(std::string & reason) const {
+    reason = "not a blendable handover";
+    return {};
+  }
+  // Pick side, after start(): run these steps after the lift in one path (false: unsupported).
+  virtual bool continue_into(std::vector<Step>, std::string) { return false; }
+  virtual bool continued_into_handover() const { return false; } // Last pick ran them.
+  // Handover side, after start(): the receiver is already inserted; go straight to the grasp.
+  virtual void begin_after_insert() {}
   bool running() const;
   const std::string & current_phase() const { return phase_; }
 
