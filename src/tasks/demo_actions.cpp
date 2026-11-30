@@ -144,7 +144,7 @@ void TaskManager::setup_demo_server() {
         demo_run_id_ = next_request_identity();
         pick_.reset();
         side_failure_.reset(); // An earlier run's side outcome is not this run's.
-        side_waiting_ = demo_prepare_deferred_ = false;
+        side_waiting_ = demo_prepare_deferred_ = place_return_gate_ = false;
         demo_cancel_requested_ = shutdown_requested_;
         demo_retries_ = 0;
         demo_retry_wait_ = false;
@@ -221,9 +221,8 @@ void TaskManager::start_demo_stage() {
       pick_->held_at_entry = pick_->holding;
       if (pick_->result) {
         RCLCPP_INFO(node_.get_logger(),
-            "Prepared pick: sent %.1f s into the demo at REFINE_CUP start; finished before "
-            "PICK_DYNAMIXEL (%s)",
-            std::chrono::duration<double>(pick_->sent_at - demo_started_).count(),
+            "Prepared pick: sent %.1f s before PICK_DYNAMIXEL and already finished (%s)",
+            elapsed(pick_->sent_at),
             pick_->result->error_code.empty() ? "no code" : pick_->result->error_code.c_str());
         return; // tick_demo handles the result as if it arrived now.
       }
@@ -267,7 +266,7 @@ void TaskManager::start_demo_stage() {
     fail_demo_stage("SIDE_BEFORE_MOTION", reason, false);
     return;
   }
-  if (demo_stage_ == "REFINE_CUP") {
+  if (demo_stage_ == "REFINE_CUP" || (demo_stage_ == "PLACE_CUP" && loop_continues())) {
     // The early pick moves the side arm: it waits until the side return has arrived.
     demo_prepare_deferred_ = side_active();
     if (!demo_prepare_deferred_) prepare_pick();
@@ -417,7 +416,7 @@ void TaskManager::cancel_pick() {
 void TaskManager::prepare_pick() {
   if (!demo_prepare_pick_ || demo_pick_only_ || demo_initial_only_) return;
   std::string reason;
-  if (demo_rounds_ + 1 >= demo_max_cell_rounds_) {
+  if (demo_stage_ == "REFINE_CUP" && demo_rounds_ + 1 >= demo_max_cell_rounds_) {
     reason = "this round reaches demo.max_cell_rounds";
   } else if (pick_unsettled()) {
     reason = "an earlier pick request is still ending";
@@ -485,9 +484,7 @@ void TaskManager::tick_pick_release() {
   request->release_sent = true;
   request->release_sent_at = Clock::now();
   RCLCPP_INFO(node_.get_logger(),
-      "Prepared pick: sent %.1f s into the demo at REFINE_CUP start, released %.1f s after "
-      "sending; %s when PICK_DYNAMIXEL began",
-      std::chrono::duration<double>(request->sent_at - demo_started_).count(),
+      "Prepared pick: released %.1f s after sending; %s when PICK_DYNAMIXEL began",
       elapsed(request->sent_at), request->held_at_entry ? "already holding" : "still planning");
   request->release_future = pick_release_client_->async_send_request(
       std::make_shared<std_srvs::srv::Trigger::Request>()).future.share();
@@ -528,6 +525,7 @@ void TaskManager::finish_demo_now(bool success, const std::string & code,
   RCLCPP_INFO(node_.get_logger(), "Demo %s: %s", success ? "SUCCEEDED" : "STOPPED", detail.c_str());
   if (!demo_pick_only_ && !demo_initial_only_) log_demo_summary();
   demo_goal_.reset();
+  place_return_gate_ = false;
   active_cup_motion_ = nullptr;
   demo_stage_active_ = false;
   demo_retry_wait_ = false;
@@ -553,6 +551,46 @@ void TaskManager::log_cycle_done() {
   ++demo_cycles_;
   RCLCPP_INFO(node_.get_logger(), "Cycle %d done in %.1f s: %d cell round(s)", demo_cycles_,
       elapsed(demo_started_), demo_total_rounds_);
+}
+
+void TaskManager::tick_place_return_gate() {
+  const auto fallback = [this](const std::string & why) {
+    place_return_gate_ = false;
+    if (pick_in_flight() && (!pick_ || !pick_->owned)) cancel_pick(); // Prepared, unused.
+    RCLCPP_WARN(node_.get_logger(), "Loop: %s; RETURN_INITIAL instead of the next pick",
+        why.c_str());
+    enter_demo_stage("RETURN_INITIAL");
+    context_.set_phase(demo_stage_, demo_completed_stage_);
+    demo_detail_ = "Starting " + demo_stage_;
+  };
+  if (demo_stop_after_cycle_) {
+    fallback("stop after this cycle requested");
+    return;
+  }
+  if (left_return_deferred_) {
+    demo_detail_ = "Waiting for the right arm return before place_left_return";
+    return;
+  }
+  const auto side = side_->result();
+  if (side_->active_arm() != "left") {
+    fallback("place_left_return did not start");
+    return;
+  }
+  if (side.state == ExecutionState::Failed && side.retryable_before_motion) {
+    fallback("place_left_return failed before motion: " + side.code + ": " + side.detail);
+    return;
+  }
+  if (!(side.state == ExecutionState::Succeeded ||
+          (side.state == ExecutionState::Running && side.motion_sent))) {
+    // Still preparing; other outcomes end the demo through the side failure checks.
+    demo_detail_ = "Waiting for place_left_return to be sent before PICK_DYNAMIXEL";
+    return;
+  }
+  place_return_gate_ = false;
+  RCLCPP_INFO(node_.get_logger(), "Loop: place_left_return %s; next cycle starts at the pick",
+      side.state == ExecutionState::Succeeded ? "done" : "sent");
+  start_next_cycle(); // The next tick starts PICK_DYNAMIXEL beside the left return.
+  context_.set_phase(demo_stage_, demo_completed_stage_);
 }
 
 void TaskManager::start_next_cycle() {
@@ -687,13 +725,15 @@ void TaskManager::tick_demo() {
     if (active_cup_motion_) active_cup_motion_->cancel();
     if (demo_stage_ == "PICK_DYNAMIXEL") cancel_pick(); // Runs beside the left return.
   }
-  if (demo_prepare_deferred_ && demo_stage_ == "REFINE_CUP" && demo_stage_active_ &&
-      !side_active()) {
+  if (demo_prepare_deferred_ && demo_stage_active_ && !side_active() &&
+      (demo_stage_ == "REFINE_CUP" || (demo_stage_ == "PLACE_CUP" && loop_continues()))) {
     demo_prepare_deferred_ = false;
     if (side_->result().state == ExecutionState::Succeeded) prepare_pick();
   }
   if (demo_retry_wait_) {
     if (Clock::now() >= demo_deadline_) demo_retry_wait_ = false;
+  } else if (!demo_stage_active_ && place_return_gate_) {
+    tick_place_return_gate();
   } else if (!demo_stage_active_) {
     // The cell pick runs beside the left return, never beside a right one.
     const bool pick_waits =
@@ -831,8 +871,9 @@ void TaskManager::tick_demo() {
           finish_cell_round(); // Next round picks again; the cup section waits for an empty basket.
           if (demo_left_return_ && side_) {
             // A running right return keeps the slot: the left return follows its arrival.
+            left_return_sequence_ = "left_return";
             left_return_deferred_ = side_active();
-            if (!left_return_deferred_) start_left_return();
+            if (!left_return_deferred_) start_left_return(left_return_sequence_);
           }
           if (demo_rounds_ >= demo_max_cell_rounds_) {
             demo_round_limit_hit_ = true;
@@ -846,7 +887,20 @@ void TaskManager::tick_demo() {
         else if (demo_stage_ == "HANDOVER_CUP") enter_demo_stage("POUR_CUP");
         else if (demo_stage_ == "POUR_CUP") enter_demo_stage("HANDOVER_CUP_BACK");
         else if (demo_stage_ == "HANDOVER_CUP_BACK") enter_demo_stage("PLACE_CUP");
-        else if (demo_stage_ == "PLACE_CUP") enter_demo_stage("RETURN_INITIAL");
+        else if (demo_stage_ == "PLACE_CUP") {
+          if (loop_continues() && side_) {
+            // Next cycle without RETURN_INITIAL: the left arm returns beside the next pick.
+            left_return_sequence_ = "place_left_return";
+            left_return_deferred_ = side_active(); // The right return still running.
+            place_return_gate_ = left_return_deferred_ || start_left_return(left_return_sequence_);
+          }
+          if (place_return_gate_) {
+            enter_demo_stage("PICK_DYNAMIXEL");
+          } else {
+            if (pick_in_flight() && (!pick_ || !pick_->owned)) cancel_pick(); // Prepared, unused.
+            enter_demo_stage("RETURN_INITIAL");
+          }
+        }
         else if (demo_stage_ == "RETURN_INITIAL" && demo_loop_ && !demo_stop_after_cycle_) {
           start_next_cycle();
         }

@@ -64,6 +64,7 @@ Pilz PTP의 관절 직선 경로는 `basket_table`을 지나므로 메뉴 `1`과
 | `PLACE_OPEN` | 그리퍼 열기(내린 뒤에만) | `PICK_CLOSE` |
 | `PLACE_DETACH` | 컵 모델을 손에서 떼어 그 자리에 둠, 손가락·손바닥 접촉 허용 | `PICK_ATTACH` |
 | `PLACE_RETREAT` | 기록된 삽입 전 TCP까지 LIN | `PICK_INSERT` |
+| `PLACE_CLEAR` | 손가락·손바닥–컵 접촉 허용을 다시 끔 (뒤이은 왼팔 복귀가 컵을 피하도록) | — |
 
 - 기록은 노드 메모리에만 있습니다. `full_demo`를 다시 시작하면 사라지고 `NOT_READY`로 거부합니다. 실제 잡기를
   새로 시작하면 지워지고, 미리보기는 지우지 않습니다.

@@ -383,6 +383,43 @@ handover_demo:
           - 0.0
           - 0.35
           - 0.0
+      # Loop demo: left arm back to the initial pose after PLACE_CUP (menu 0), beside the next pick.
+      # Via = TCP 50 mm above the menu 0 retreat pose (compare_return_paths --sequence left_return
+      # --from-current lift_50, 2026-11-30): 3.16 s, 58 mm from the cup; left_return's via: 4.61 s, 26 mm.
+      place_left_return:
+        steps:
+        - left_lift_via
+        - left_home
+        left_lift_via:
+          type: joint
+          arm: left
+          velocity_scale: 0.35
+          acceleration_scale: 0.35
+          tolerance: 0.05
+          timeout: 45.0
+          target:
+          - 0.461856
+          - 0.499164
+          - 0.032253
+          - -1.49964
+          - 0.323208
+          - -0.327457
+          - -0.771687
+        left_home:
+          type: joint
+          arm: left
+          velocity_scale: 0.35
+          acceleration_scale: 0.35
+          tolerance: 0.01
+          timeout: 45.0
+          target:
+          - 1.05
+          - 0.0
+          - 0.0
+          - -2.27
+          - 0.0
+          - 0.35
+          - 0.0
       # Cup handover (left holds, right receives); see scripts/generate_cup_handover_targets.py.
       cup_left_to_right:
         # One joint line for both arms, no right via (2026-11-23, basket lowered since the via was added).

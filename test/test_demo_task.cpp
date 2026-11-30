@@ -99,7 +99,7 @@ public:
   ExecutionResult state;
   std::string sequence_arm(const std::string & sequence) const override {
     if (sequence.empty() || sequence == "cup_right_return") return "right";
-    return sequence == "left_return" ? "left" : std::string();
+    return sequence == "left_return" || sequence == "place_left_return" ? "left" : std::string();
   }
   bool start_sequence(const std::string & sequence, std::string & reason) override {
     if (sequence_arm(sequence) == "right") return start_right(sequence, reason);
@@ -970,6 +970,7 @@ TEST_F(DemoTest, EmptyBasketAtFirstPickGoesStraightToCupSection) {
   EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
 }
 
+// Without a left side return (left_supported false) every cycle ends with RETURN_INITIAL.
 TEST_F(DemoTest, LoopSkipsInitialPoseAfterFirstCycleAndStopsAfterRequestedCycle) {
   cells = 1;
   bool stop_sent = false;
@@ -997,6 +998,77 @@ TEST_F(DemoTest, LoopSkipsInitialPoseAfterFirstCycleAndStopsAfterRequestedCycle)
   EXPECT_EQ(refine->runs, 2);
   EXPECT_EQ(place->runs, 2);
   EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
+}
+
+TEST_F(DemoTest, LoopGoesFromPlaceToTheNextPickOnceThePlaceLeftReturnIsSent) {
+  cells = 1;
+  side.left_supported = true;
+  bool stop_sent = false;
+  pour->may_finish = [this, &stop_sent]() {
+    cell_picks = 0; // Pouring refills the basket.
+    if (pour->runs == 1) side.stall_left = true; // Cycle 1's place_left_return stays unsent.
+    return pour->runs < 2 || stop_sent;
+  };
+  const auto pump_until = [this](const std::function<bool()> & done) {
+    const auto end = std::chrono::steady_clock::now() + 5s;
+    while (!done() && std::chrono::steady_clock::now() < end) pump();
+    return done();
+  };
+  const auto place_returns = [this]() {
+    return std::count(side.order.begin(), side.order.end(), "place_left_return");
+  };
+  auto stop = node->create_client<std_srvs::srv::Trigger>("~/stop_after_cycle");
+  ASSERT_TRUE(stop->wait_for_service(2s));
+  auto goal = send("loop"); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  ASSERT_TRUE(pump_until([&]() { return place_returns() == 1; }));
+  for (int i = 0; i < 30; ++i) pump();
+  EXPECT_EQ(picks, 2); // The next pick waits until the left return was sent.
+  side.state.motion_sent = true;
+  ASSERT_TRUE(pump_until([&]() { return picks == 3; }));
+  side.stall_left = false;
+  ASSERT_TRUE(pump_until([&]() { return pour->runs == 2; }));
+  auto accepted = stop->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  wait(accepted.future);
+  EXPECT_TRUE(accepted.future.get()->success);
+  stop_sent = true;
+  wait(result);
+  ASSERT_TRUE(result.get().result->success) << result.get().result->message;
+  EXPECT_EQ(picks, 4);
+  // Initial pose only at the start and at the requested stop; no RETURN_INITIAL between cycles.
+  EXPECT_EQ(executor.executed, (std::vector<std::string>{
+      "initial_test", "handover_test", "handover_test", "initial_test"}));
+  EXPECT_EQ(place_returns(), 1); // The stopping cycle returns through RETURN_INITIAL.
+  EXPECT_NE(result.get().result->message.find("after 2 cycle(s)"), std::string::npos);
+}
+
+TEST_F(DemoTest, LoopFallsBackToReturnInitialWhenThePlaceLeftReturnIsRefused) {
+  cells = 1;
+  side.left_supported = true;
+  bool stop_sent = false;
+  pour->may_finish = [this, &stop_sent]() {
+    cell_picks = 0;
+    if (pour->runs == 1) side.refuse_left = true; // Refused before motion after cycle 1's place.
+    return pour->runs < 2 || stop_sent;
+  };
+  auto stop = node->create_client<std_srvs::srv::Trigger>("~/stop_after_cycle");
+  ASSERT_TRUE(stop->wait_for_service(2s));
+  auto goal = send("loop"); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  const auto end = std::chrono::steady_clock::now() + 5s;
+  while (pour->runs < 2 && std::chrono::steady_clock::now() < end) pump();
+  ASSERT_EQ(pour->runs, 2);
+  auto accepted = stop->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  wait(accepted.future);
+  EXPECT_TRUE(accepted.future.get()->success);
+  stop_sent = true;
+  wait(result);
+  ASSERT_TRUE(result.get().result->success) << result.get().result->message;
+  EXPECT_EQ(picks, 4);
+  EXPECT_EQ(executor.executed, (std::vector<std::string>{
+      "initial_test", "handover_test", "initial_test", "handover_test", "initial_test"}));
+  EXPECT_EQ(std::count(side.order.begin(), side.order.end(), "place_left_return"), 1);
+  EXPECT_NE(result.get().result->message.find("after 2 cycle(s)"), std::string::npos);
 }
 
 TEST_F(DemoTest, EmptyPickWithoutBasketViewRetriesThenStopsBeforeCupSection) {
@@ -1128,6 +1200,29 @@ TEST_F(DemoPrepareTest, PickRequestedDuringRefineMovesOnlyAfterReleaseAndEarlyEm
   EXPECT_EQ(refine->runs, 2);
   EXPECT_EQ(pick_cup->runs, 1);
   EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
+}
+
+TEST_F(DemoPrepareTest, LoopPreparesTheNextCyclePickDuringPlace) {
+  cells = 1;
+  side.left_supported = true;
+  bool stop_sent = false;
+  pour->may_finish = [this, &stop_sent]() { cell_picks = 0; return pour->runs < 2 || stop_sent; };
+  auto stop = node->create_client<std_srvs::srv::Trigger>("~/stop_after_cycle");
+  ASSERT_TRUE(stop->wait_for_service(2s));
+  auto goal = send("loop"); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  const auto end = std::chrono::steady_clock::now() + 5s;
+  while (pour->runs < 2 && std::chrono::steady_clock::now() < end) pump();
+  ASSERT_EQ(pour->runs, 2);
+  auto accepted = stop->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  wait(accepted.future);
+  stop_sent = true;
+  wait(result);
+  ASSERT_TRUE(result.get().result->success) << result.get().result->message;
+  // Early picks: cycle 1 REFINE (empty), cycle 1 PLACE (held, then released), cycle 2 REFINE.
+  EXPECT_EQ(early_picks, 3);
+  EXPECT_EQ(std::count(events.begin(), events.end(), "held_pick"), 1);
+  EXPECT_EQ(picks, 4);
 }
 
 TEST_F(DemoPrepareTest, RefineFailureCancelsHeldPickAndWaitsForItsResult) {

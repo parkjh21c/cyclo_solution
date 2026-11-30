@@ -60,7 +60,8 @@ private:
   // Empty sequence: the port's configured return; otherwise that sequence in the same slot.
   // Its arm (not the name) decides the left or right return rules.
   bool start_side_return(std::string & reason, const std::string & sequence = {});
-  void start_left_return(); // After REFINE_CUP; a failure before motion only warns.
+  // After REFINE_CUP (left_return) or a loop PLACE_CUP (place_left_return); false: not started.
+  bool start_left_return(const std::string & sequence = "left_return");
   void cancel_side_return();
   void watch_side();
   bool side_blocks_cup(const std::string & name, const std::string & arm) const;
@@ -77,6 +78,7 @@ private:
   bool demo_left_return_{true};      // demo.left_return_after_refine
   bool side_left_return_{false};     // The side slot's last start was the left return.
   bool left_return_deferred_{false}; // Starts once the running right return has arrived.
+  std::string left_return_sequence_{"left_return"}; // The deferred left return.
   double left_return_seconds_{-1};   // Last left return, reported in the next round summary.
   std::optional<SideFailure> side_failure_;
   struct PickRequestId {
@@ -170,6 +172,11 @@ private:
   void log_cycle_done();
   void start_next_cycle();
   void log_demo_summary();
+  bool loop_continues() const { return demo_loop_ && !demo_stop_after_cycle_; }
+  // Loop PLACE_CUP -> PICK_DYNAMIXEL: the pick starts once place_left_return was sent;
+  // a refusal before motion (or a stop request) goes to RETURN_INITIAL instead.
+  void tick_place_return_gate();
+  bool place_return_gate_{false};
   bool demo_loop_{false}, demo_stop_after_cycle_{false};
   int demo_cycles_{0}; // Completed cycles of this loop run.
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_after_cycle_service_;

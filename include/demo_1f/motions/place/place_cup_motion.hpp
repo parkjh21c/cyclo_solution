@@ -35,6 +35,8 @@ private:
   bool linear(const std::string & phase, const geometry_msgs::msg::Pose & pose);
   bool open_gripper();
   bool detach();
+  bool clear_contacts(); // After PLACE_RETREAT: hand-cup pairs checked again.
+  void complete();
   const PickCupConfig & pick_;
   const PickCupMotion & picker_;
   PickRecord record_;

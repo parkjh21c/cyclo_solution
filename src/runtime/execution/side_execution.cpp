@@ -71,6 +71,7 @@ ExecutionResult TrajectoryExecutor::side_result() const {
   auto outcome = side_->result;
   outcome.retryable_before_motion =
       outcome.state == ExecutionState::Failed && (!side_->sent || side_->rejected);
+  outcome.motion_sent = side_->sent;
   return outcome;
 }
 

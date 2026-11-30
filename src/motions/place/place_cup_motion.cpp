@@ -112,6 +112,15 @@ bool PlaceCupMotion::detach() {
   return scene_pending_;
 }
 
+bool PlaceCupMotion::clear_contacts() {
+  phase("PLACE_CLEAR"); // The hand is clear: later moves must see the cup again.
+  scene_pending_ = scene_.apply(make_cup_contact_scene(robot_, arm_, false));
+  if (!scene_pending_) {
+    fail("SCENE_UNAVAILABLE", "Cannot restore the hand-cup collision checks");
+  }
+  return scene_pending_;
+}
+
 void PlaceCupMotion::tick() {
   if (!running()) {
     return;
@@ -150,6 +159,10 @@ void PlaceCupMotion::tick() {
       return;
     }
     result_.last_completed_step = phase_;
+    if (phase_ == "PLACE_CLEAR") {
+      complete();
+      return;
+    }
     if (result_.state == "CANCELLING") {
       result_.state = "CANCELLED";
       result_.code = "CANCELLED";
@@ -189,11 +202,15 @@ void PlaceCupMotion::tick() {
   } else if (phase_ == "PLACE_OPEN") {
     detach();
   } else if (phase_ == "PLACE_RETREAT") {
-    result_.state = "SUCCEEDED";
-    result_.sequence_completed = true;
-    result_.detail = arm_ + " hand placed the cup at the pick spot and stopped open at the "
-                            "pregrasp; placement is not sensor-verified";
-    phase("PLACE_COMPLETE");
+    clear_contacts();
   }
+}
+
+void PlaceCupMotion::complete() {
+  result_.state = "SUCCEEDED";
+  result_.sequence_completed = true;
+  result_.detail = arm_ + " hand placed the cup at the pick spot and stopped open at the "
+                          "pregrasp; placement is not sensor-verified";
+  phase("PLACE_COMPLETE");
 }
 } // namespace demo_1f

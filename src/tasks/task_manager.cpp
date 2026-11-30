@@ -129,12 +129,12 @@ bool TaskManager::start_side_return(std::string & reason, const std::string & se
   return true;
 }
 
-void TaskManager::start_left_return() {
+bool TaskManager::start_left_return(const std::string & sequence) {
   std::string reason;
-  if (!start_side_return(reason, "left_return")) {
-    RCLCPP_WARN(node_.get_logger(), "Left arm return skipped; the left arm stays: %s",
-        reason.c_str());
-  }
+  if (start_side_return(reason, sequence)) return true;
+  RCLCPP_WARN(node_.get_logger(), "Left arm return %s skipped; the left arm stays: %s",
+      sequence.c_str(), reason.c_str());
+  return false;
 }
 
 void TaskManager::cancel_side_return() {
@@ -272,7 +272,7 @@ void TaskManager::tick() {
     left_return_deferred_ = false;
     if (side_->result().state == ExecutionState::Succeeded && !demo_faulted_ &&
         !shutdown_requested_ && !(demo_goal_ && demo_cancel_requested_)) {
-      start_left_return();
+      start_left_return(left_return_sequence_);
     } else {
       RCLCPP_WARN(node_.get_logger(), "Left arm return skipped: the right arm return did not "
           "succeed or the demo is stopping");

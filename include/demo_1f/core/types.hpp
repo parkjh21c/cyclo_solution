@@ -33,6 +33,7 @@ struct ExecutionResult {
   std::string phase;
   std::string last_completed_step;
   bool retryable_before_motion{false};
+  bool motion_sent{false}; // Side only: a goal reached the controller, the arm may move.
 };
 
 struct MotionLimits {

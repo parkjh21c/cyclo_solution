@@ -1940,8 +1940,8 @@ TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
   EXPECT_EQ(executor.steps[steps + 3].name, "PLACE_RETREAT");
   // The cup model leaves the hand only after the gripper opened.
   EXPECT_EQ(steps_at_scene, 3u);
-  ASSERT_EQ(scene.scenes.size(), scenes + 1);
-  const auto & placed = scene.scenes.back();
+  ASSERT_EQ(scene.scenes.size(), scenes + 2);
+  const auto & placed = scene.scenes[scenes];
   ASSERT_EQ(placed.robot_state.attached_collision_objects.size(), 1u);
   EXPECT_EQ(placed.robot_state.attached_collision_objects[0].object.operation,
       placed.robot_state.attached_collision_objects[0].object.REMOVE);
@@ -1951,6 +1951,13 @@ TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
   ASSERT_EQ(acm.entry_names[0], "demo_place_cup");
   EXPECT_NE(std::find(acm.entry_names.begin(), acm.entry_names.end(), "gripper_l_rh_p12_rn_base"),
       acm.entry_names.end());
+  // After the retreat the same cup-hand pairs are checked again (left return beside the next pick).
+  const auto & cleared = scene.scenes.back();
+  EXPECT_TRUE(cleared.robot_state.attached_collision_objects.empty());
+  ASSERT_EQ(cleared.allowed_collision_matrix.entry_names, acm.entry_names);
+  for (const auto & row : cleared.allowed_collision_matrix.entry_values) {
+    for (const bool allowed : row.enabled) EXPECT_FALSE(allowed);
+  }
 }
 
 TEST_F(PlaceFixture, PlaceLowerFailureNeverOpensTheGripper) {
