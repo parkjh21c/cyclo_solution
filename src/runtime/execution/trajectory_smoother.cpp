@@ -41,6 +41,8 @@ double seconds(const builtin_interfaces::msg::Duration & time) {
   return rclcpp::Duration(time).seconds();
 }
 
+constexpr double kSegmentJoinTolerance = 1e-3; // rad; <~0.3 mm at the TCP.
+
 double distance(const Positions & first, const Positions & second) {
   double result = 0;
   for (size_t j = 0; j < first.size(); ++j) {
@@ -288,7 +290,21 @@ SmoothPath smooth_segments(const std::vector<moveit_msgs::msg::RobotTrajectory> 
       reordered.push_back(std::move(values));
     }
     if (!planned_endpoint.empty() && distance(planned_endpoint, reordered.front()) > 1e-6) {
-      throw std::runtime_error("Discontinuous planning start between segments");
+      size_t worst = 0; // Name the joint and gap so the cause can be traced.
+      for (size_t j = 1; j < dofs; ++j) {
+        if (std::abs(planned_endpoint[j] - reordered.front()[j]) >
+            std::abs(planned_endpoint[worst] - reordered.front()[worst])) worst = j;
+      }
+      const std::string gap = steps[segment - 1].name + " -> " + steps[segment].name + ": " +
+          trajectory.joint_names[worst] + " off by " +
+          std::to_string((planned_endpoint[worst] - reordered.front()[worst]) * 1e6) + " urad";
+      // Pilz re-solves a LIN start by IK (~73 urad seen on arm_l_joint4, 2026-12-01): join such
+      // gaps at the previous end; larger ones are real discontinuities.
+      if (distance(planned_endpoint, reordered.front()) > kSegmentJoinTolerance) {
+        throw std::runtime_error("Discontinuous planning start between segments (" + gap + ")");
+      }
+      RCLCPP_WARN(rclcpp::get_logger("handover_demo"), "Joined planning segments: %s", gap.c_str());
+      reordered.front() = planned_endpoint;
     }
     planned_endpoint = reordered.back();
     const auto & step = steps[segment];

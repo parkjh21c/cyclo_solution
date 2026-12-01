@@ -454,6 +454,21 @@ TEST_F(SmootherTest, RejectsBoundsAndDiscontinuousPlanningStarts) {
       std::runtime_error);
 }
 
+TEST_F(SmootherTest, JoinsSubMilliradianPlanningGapsAtThePreviousEnd) {
+  // Pilz LIN re-solves its start by IK: ~73 urad gaps were seen on the robot (2026-12-01).
+  auto path = smooth_segments({segment({{0, 0}, {0.4, 0.2}}), segment({{0.4 + 7e-5, 0.2}, {0.8, 0.3}})},
+      {first, second}, config, model);
+  const auto & points = path.trajectory.joint_trajectory.points;
+  for (size_t i = 1; i < points.size(); ++i) {
+    EXPECT_GE(points[i].positions[0], points[i - 1].positions[0] - 1e-9) << i; // No step back.
+  }
+  EXPECT_NEAR(points.back().positions[0], 0.8, 1e-9);
+  EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
+  EXPECT_THROW(smooth_segments({segment({{0, 0}, {0.4, 0.2}}), segment({{0.4 + 2e-3, 0.2}, {0.8, 0.3}})},
+                   {first, second}, config, model),
+      std::runtime_error);
+}
+
 TEST_F(SmootherTest, RejectsMalformedAndNonfinitePaths) {
   auto malformed = segment({{0, 0}, {0.4}});
   EXPECT_THROW(smooth_segments({malformed}, {first}, config, model), std::runtime_error);
