@@ -46,18 +46,29 @@ public:
 
 class ApproachScene final : public ApproachScenePort {
 public:
+  // A late answer still settles the update: warn at kSlowWarn, fault only at kGiveUp.
+  static constexpr double kSlowLog = 1.0;
+  static constexpr double kSlowWarn = 5.0;
+  static constexpr double kGiveUp = 30.0;
+
   explicit ApproachScene(rclcpp::Node & node);
   bool ready() const override;
   bool apply(const moveit_msgs::msg::PlanningScene & scene) override;
   ExecutionResult poll() override;
 
 private:
+  bool waited_too_long();
+  void log_duration() const;
+
+  rclcpp::Logger logger_;
   rclcpp::Client<moveit_msgs::srv::ApplyPlanningScene>::SharedPtr client_;
   rclcpp::Client<moveit_msgs::srv::ApplyPlanningScene>::SharedFuture future_;
   rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedPtr query_client_;
   rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedFuture query_;
   moveit_msgs::msg::PlanningScene pending_scene_;
   TimePoint started_;
+  TimePoint queried_;
+  bool slow_warned_{false};
   bool timed_out_{false};
 };
 
