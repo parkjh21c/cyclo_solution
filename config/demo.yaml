@@ -51,12 +51,14 @@ handover_demo:
       sweep_high_angle_deg: 85.0 # Fast tilt up high, then lower onto the start while tilting to 95
                               # (a joint line straight down hit the basket floor, 2026-11-30).
       sweep_start_shift: 0.075 # Start lip target 7.5 cm left of the basket center (+y).
-      sweep_end_shift: -0.12  # End lip target (negative = robot right).
+      sweep_end_shift: -0.11  # End lip target (negative = robot right); was -0.12, the lift
+                              # start sometimes grazed the basket (2026-12-01).
       sweep_speed: 0.3        # pour_lower/pour_sweep_mid/pour_sweep LIN velocity scale.
       sweep_acceleration: 0.15 # Same steps, LIN acceleration scale.
       sweep_hold: 1.0         # Pause at the sweep end before the lift and return.
-      sweep_lift: 0.06        # Least lift while standing the cup up at the end (a direct joint
+      sweep_lift: 0.10        # Least lift while standing the cup up at the end (a direct joint
                               # return from the tilt drags the cup through the basket, 2026-11-30).
+                              # Actual lift is max(this, end raise ~0.083); 0.06 -> 0.10 on 2026-12-01.
       sweep_clearance: 0.03   # Lip 3 cm above the wall top (~7 cm above the floor); 0.115 felt
                               # too high. pour_lower brings the tilted lip down to it.
       sweep_tilt_speed: 1.0   # pour_tilt and pour_lift_mid as joint lines (dense LIN knots were
