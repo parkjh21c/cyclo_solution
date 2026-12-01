@@ -127,6 +127,14 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
 `steps`에서 빠진 채 `motion_sequences`에 정의만 된 단계의 항목은 허용합니다.
 `handover.launch.py`와 `full_demo.launch.py`의 `speeds_config` 인자로 이 파일을 지정할 수 있습니다.
 관절의 물리적 상한은 `config/sg2_joint_limits.yaml`에서 정하며 jerk에는 단계 배율을 적용하지 않습니다.
+
+`full_demo.launch.py`는 기본으로 `demo_run_logger`(구독만 함)를 함께 띄워 `d`/`l` 실행마다
+`/root/demo_runs/`의 `runs.csv`(실행 결과·시간·속도 설정), `steps.csv`(단계 시간, 궤적의 한계 대비 v/a/jerk),
+`picks.csv`(메뉴 2 셀 집기 시간)에 이어 붙입니다. 설정별 비교는
+`ros2 run demo_1f summarize_runs.py [--command start|loop]`, 끄려면 `log_runs:=false`.
+실행이 끝날 때마다 `/root/demo_runs/plots/`의 그래프 4장(실행별 시간, 설정별 단계 시간, 궤적 한계 비율,
+메뉴 2 approach·lift)을 다시 그립니다. 수동으로는 `ros2 run demo_1f plot_runs.py`.
+MoveIt이 직접 실행하는 Pilz 단계는 궤적이 발행되지 않아 시간만 남습니다.
 배율을 높일 때도 컵 집기·보정·붓기의 기존 단계별 설정 검사가 적용됩니다.
 2026-12-01부터 `speeds.override`는 1.4이며, 이를 위해 메뉴별 속도 상한(보정 0.28/0.21, 컵 집기 PTP 0.56,
 넣기 0.28, 들기 0.7/0.84, 붓기 PTP·복귀 0.7, 왕복 LIN 0.42)도 1.4배로 올렸습니다.

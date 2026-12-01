@@ -7,6 +7,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
 
 
 def generate_launch_description():
@@ -30,6 +31,9 @@ def generate_launch_description():
         # Head cup node is unused while approach.yaml cup_source is wrist_left_init.
         DeclareLaunchArgument('start_head_perception', default_value='false'),
         DeclareLaunchArgument('viewer_host', default_value='0.0.0.0'),
+        # Appends every d/l run's step and pick times to /root/demo_runs (subscribe-only).
+        DeclareLaunchArgument('log_runs', default_value='true'),
+        DeclareLaunchArgument('runs_dir', default_value='/root/demo_runs'),
         include('handover.launch.py', {
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'start_moveit': LaunchConfiguration('start_moveit'),
@@ -40,5 +44,8 @@ def generate_launch_description():
             'host': LaunchConfiguration('viewer_host'),
             'head_perception': LaunchConfiguration('start_head_perception')},
             IfCondition(LaunchConfiguration('start_cup_perception'))),
+        Node(package='demo_1f', executable='demo_run_logger.py', name='demo_run_logger',
+             output='log', parameters=[{'out_dir': LaunchConfiguration('runs_dir')}],
+             condition=IfCondition(LaunchConfiguration('log_runs'))),
         include('dynamixel_pick.launch.py', {'pick_python': LaunchConfiguration('pick_python')}, condition=IfCondition(LaunchConfiguration('start_dynamixel_pick'))),
     ])

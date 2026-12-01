@@ -192,7 +192,8 @@ install(TARGETS check_pour_plans RUNTIME DESTINATION lib/${PROJECT_NAME})
 add_executable(compare_return_paths tools/compare_return_paths.cpp)
 target_link_libraries(compare_return_paths demo_motions)
 install(TARGETS compare_return_paths RUNTIME DESTINATION lib/${PROJECT_NAME})
-install(PROGRAMS tools/plot_return_compare.py DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS tools/plot_return_compare.py tools/trajectory_limits.py tools/demo_run_logger.py
+                 tools/summarize_runs.py tools/plot_runs.py DESTINATION lib/${PROJECT_NAME})
 install(
   TARGETS demo_runtime demo_motions demo_tasks cup_detector
   EXPORT export_demo_modules

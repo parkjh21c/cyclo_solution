@@ -151,6 +151,9 @@ void TaskManager::setup_demo_server() {
         demo_retries_ = 0;
         demo_retry_wait_ = false;
         demo_stage_active_ = false;
+        // Run boundary for tools/demo_run_logger.py.
+        RCLCPP_INFO(node_.get_logger(), "Demo command %s accepted",
+            handle->get_goal()->command.c_str());
         if (handle->get_goal()->command != "resume") {
           enter_demo_stage(
               handle->get_goal()->command == "pick" ? "PICK_DYNAMIXEL" : "INITIALIZE_ROBOT");
