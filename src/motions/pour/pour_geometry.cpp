@@ -12,10 +12,20 @@ std::string PourConfig::validate() const {
            approach_margin, wall_height, lip_radius, axis_behind_tcp, grasp_height,
            hold_duration, lin_speed, ptp_speed, tilt_speed, tilt_acceleration,
            hold_tolerance, inner_length, inner_width,
-           inner_margin}) {
+           inner_margin, sweep_start_angle_deg, sweep_high_angle_deg, sweep_start_shift,
+           sweep_end_shift,
+           sweep_speed, sweep_acceleration, sweep_hold, sweep_lift, sweep_clearance,
+           sweep_tilt_speed, sweep_tilt_acceleration}) {
     if (!std::isfinite(v)) return "Pour settings must be finite";
   }
-  if (angle_deg < 10 || angle_deg > design_angle_deg || design_angle_deg > 170) {
+  if (sweep_enabled) {
+    if (sweep_start_angle_deg < 10 || sweep_start_angle_deg > angle_deg || angle_deg > 170) {
+      return "Sweep start angle must be 10..angle_deg, angle_deg up to 170 deg";
+    }
+    if (sweep_high_angle_deg < 10 || sweep_high_angle_deg > sweep_start_angle_deg) {
+      return "Sweep high angle must be 10..sweep_start_angle_deg";
+    }
+  } else if (angle_deg < 10 || angle_deg > design_angle_deg || design_angle_deg > 170) {
     return "Pour angle must be 10..design_angle_deg, design up to 170 deg";
   }
   double previous = angle_deg;
@@ -23,7 +33,17 @@ std::string PourConfig::validate() const {
     if (!std::isfinite(a) || a < 90 || a >= previous) {
       return "Fallback pour angles must decrease from angle_deg and stay at 90 deg or more";
     }
+    if (sweep_enabled && a < sweep_start_angle_deg) {
+      return "Fallback pour angles must stay at sweep_start_angle_deg or more";
+    }
     previous = a;
+  }
+  if (std::abs(sweep_start_shift) > .15 || std::abs(sweep_end_shift) > .15 || sweep_speed <= 0 ||
+      sweep_speed > 1 || sweep_acceleration <= 0 || sweep_acceleration > 1 || sweep_hold < 0 ||
+      sweep_hold > 30 || sweep_lift < 0 || sweep_lift > .2 || sweep_clearance < 0 ||
+      sweep_clearance > .2 || sweep_tilt_speed <= 0 || sweep_tilt_speed > 1 ||
+      sweep_tilt_acceleration <= 0 || sweep_tilt_acceleration > 1) {
+    return "Invalid pour sweep shift, speed, hold, lift or clearance";
   }
   if (std::abs(hand_yaw_deg) > 180 || std::abs(shift) > .15 || clearance < 0 || clearance > .2 ||
       approach_margin < 0 || wall_height <= 0 || lip_radius <= 0 || axis_behind_tcp < 0 ||
@@ -65,6 +85,18 @@ PourConfig load_pour_config(rclcpp::Node & node) {
   number("inner_length", c.inner_length);
   number("inner_width", c.inner_width);
   number("inner_margin", c.inner_margin);
+  c.sweep_enabled = node.declare_parameter("pour.sweep_enabled", c.sweep_enabled, d);
+  number("sweep_start_angle_deg", c.sweep_start_angle_deg);
+  number("sweep_high_angle_deg", c.sweep_high_angle_deg);
+  number("sweep_start_shift", c.sweep_start_shift);
+  number("sweep_end_shift", c.sweep_end_shift);
+  number("sweep_speed", c.sweep_speed);
+  number("sweep_acceleration", c.sweep_acceleration);
+  number("sweep_hold", c.sweep_hold);
+  number("sweep_lift", c.sweep_lift);
+  number("sweep_clearance", c.sweep_clearance);
+  number("sweep_tilt_speed", c.sweep_tilt_speed);
+  number("sweep_tilt_acceleration", c.sweep_tilt_acceleration);
   const auto reason = c.validate();
   if (!reason.empty()) throw std::invalid_argument(reason);
   return c;
@@ -79,14 +111,46 @@ geometry_msgs::msg::Pose to_pose(const tf2::Vector3 & p, const tf2::Quaternion &
   pose.orientation = tf2::toMsg(q.normalized());
   return pose;
 }
-} // namespace
 
-std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
+// Shared pour geometry: the turned upright hand, its lip and the basket rim box.
+struct PourBase {
+  tf2::Vector3 t0, turned, rim, lip, tilt_axis, d, long_axis, short_axis;
+  tf2::Vector3 center;
+  tf2::Quaternion hand;
+  double top{0}, half_l{0}, half_w{0}, cup_height{0};
+
+  // Shifted lip target kept inside the rim in the basket frame (any basket yaw).
+  tf2::Vector3 goal(double shift, double clearance, bool & clamped) const {
+    const tf2::Vector3 offset = d * shift;
+    const double along = offset.dot(long_axis), across = offset.dot(short_axis);
+    const double kept_along = std::clamp(along, -half_l, half_l);
+    const double kept_across = std::clamp(across, -half_w, half_w);
+    const tf2::Vector3 kept = long_axis * kept_along + short_axis * kept_across;
+    clamped = kept_along != along || kept_across != across;
+    return tf2::Vector3(center.x() + kept.x(), center.y() + kept.y(), top + clearance);
+  }
+
+  tf2::Quaternion tilt(double angle_deg) const {
+    return tf2::Quaternion(tilt_axis, angle_deg * M_PI / 180);
+  }
+
+  // TCP with the lip on goal at this tilt.
+  tf2::Vector3 tcp_for(const tf2::Vector3 & goal, double angle_deg) const {
+    return goal - tf2::quatRotate(tilt(angle_deg), lip - turned);
+  }
+
+  // Upright cup bottom raise needed at TCP pour.
+  double raise_at(const tf2::Vector3 & pour, double approach_margin) const {
+    const double bottom = rim.z() - cup_height + (pour.z() - t0.z());
+    return std::max(0.0, top + approach_margin - bottom);
+  }
+};
+
+std::optional<PourBase> pour_base(const geometry_msgs::msg::Pose & tcp,
     const geometry_msgs::msg::Pose & basket_pose,
     double cup_height,
     const PourConfig & c,
     std::string & reason) {
-  const auto & basket = basket_pose.position;
   reason = c.validate();
   if (!reason.empty()) return std::nullopt;
   tf2::Quaternion q0;
@@ -96,7 +160,9 @@ std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
     return std::nullopt;
   }
   q0.normalize();
-  const tf2::Vector3 t0(tcp.position.x, tcp.position.y, tcp.position.z);
+  PourBase b;
+  b.cup_height = cup_height;
+  b.t0 = tf2::Vector3(tcp.position.x, tcp.position.y, tcp.position.z);
   // SG2 forward is TCP -Z; the transfer hold keeps it level.
   tf2::Vector3 heading = tf2::quatRotate(q0, tf2::Vector3(0, 0, -1));
   heading.setZ(0);
@@ -105,50 +171,107 @@ std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
     return std::nullopt;
   }
   heading.normalize();
-  const tf2::Vector3 axis = t0 - heading * c.axis_behind_tcp; // Cup axis at TCP height.
+  const tf2::Vector3 axis = b.t0 - heading * c.axis_behind_tcp; // Cup axis at TCP height.
   // Turn hand and cup about the upright cup axis; the cup stays upright.
   const tf2::Quaternion yaw(tf2::Vector3(0, 0, 1), c.hand_yaw_deg * M_PI / 180);
-  const tf2::Vector3 turned = axis + tf2::quatRotate(yaw, t0 - axis);
-  const tf2::Quaternion hand = (yaw * q0).normalized();
+  b.turned = axis + tf2::quatRotate(yaw, b.t0 - axis);
+  b.hand = (yaw * q0).normalized();
   const double direction = c.direction_deg * M_PI / 180;
-  const tf2::Vector3 d(std::cos(direction), std::sin(direction), 0);
-  const tf2::Vector3 tilt_axis(-d.y(), d.x(), 0); // z x d: the top falls toward d.
-  const tf2::Vector3 rim(axis.x(), axis.y(), t0.z() + cup_height - c.grasp_height);
-  const tf2::Vector3 lip = rim + d * c.lip_radius;
-  const double top = basket.z + c.wall_height;
-  // Shifted lip target, kept inside the rim in the basket frame (any basket yaw).
+  b.d = tf2::Vector3(std::cos(direction), std::sin(direction), 0);
+  b.tilt_axis = tf2::Vector3(-b.d.y(), b.d.x(), 0); // z x d: the top falls toward d.
+  b.rim = tf2::Vector3(axis.x(), axis.y(), b.t0.z() + cup_height - c.grasp_height);
+  b.lip = b.rim + b.d * c.lip_radius;
+  const auto & basket = basket_pose.position;
+  b.center = tf2::Vector3(basket.x, basket.y, basket.z);
+  b.top = basket.z + c.wall_height;
   tf2::Quaternion basket_q;
   tf2::fromMsg(basket_pose.orientation, basket_q);
   tf2::Vector3 long_axis = basket_q.length2() > .5 ? tf2::quatRotate(basket_q.normalized(),
                                                         tf2::Vector3(1, 0, 0)) :
                                                     tf2::Vector3(1, 0, 0);
   long_axis.setZ(0);
-  long_axis = long_axis.length() > .5 ? long_axis.normalized() : tf2::Vector3(1, 0, 0);
-  const tf2::Vector3 short_axis(-long_axis.y(), long_axis.x(), 0);
-  const tf2::Vector3 offset = d * c.shift;
-  const double half_l = c.inner_length / 2 - c.inner_margin;
-  const double half_w = c.inner_width / 2 - c.inner_margin;
-  const double along = offset.dot(long_axis), across = offset.dot(short_axis);
-  const double kept_along = std::clamp(along, -half_l, half_l);
-  const double kept_across = std::clamp(across, -half_w, half_w);
-  const tf2::Vector3 kept = long_axis * kept_along + short_axis * kept_across;
-  const tf2::Vector3 goal(basket.x + kept.x(), basket.y + kept.y(), top + c.clearance);
-  // LIN tilt keeps the TCP fixed: place it so the lip lands on the goal at the design angle.
-  const tf2::Quaternion design(tilt_axis, c.design_angle_deg * M_PI / 180);
-  const tf2::Vector3 pour = goal - tf2::quatRotate(design, lip - turned);
-  const double bottom = rim.z() - cup_height + (pour.z() - t0.z());
+  b.long_axis = long_axis.length() > .5 ? long_axis.normalized() : tf2::Vector3(1, 0, 0);
+  b.short_axis = tf2::Vector3(-b.long_axis.y(), b.long_axis.x(), 0);
+  b.half_l = c.inner_length / 2 - c.inner_margin;
+  b.half_w = c.inner_width / 2 - c.inner_margin;
+  return b;
+}
+
+geometry_msgs::msg::Point to_point(const tf2::Vector3 & p) {
+  geometry_msgs::msg::Point point;
+  point.x = p.x();
+  point.y = p.y();
+  point.z = p.z();
+  return point;
+}
+} // namespace
+
+std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
+    const geometry_msgs::msg::Pose & basket_pose,
+    double cup_height,
+    const PourConfig & c,
+    std::string & reason) {
+  const auto b = pour_base(tcp, basket_pose, cup_height, c, reason);
+  if (!b) return std::nullopt;
   PourPlan plan;
-  plan.lip.x = goal.x();
-  plan.lip.y = goal.y();
-  plan.lip.z = goal.z();
-  plan.clamped = kept_along != along || kept_across != across;
-  plan.raise = std::max(0.0, top + c.approach_margin - bottom);
-  plan.lowered = to_pose(pour, hand);
-  plan.above = to_pose(pour + tf2::Vector3(0, 0, plan.raise), hand);
-  const tf2::Quaternion tilt(tilt_axis, c.angle_deg * M_PI / 180);
-  plan.tilted = to_pose(pour, tilt * hand);
+  const tf2::Vector3 goal = b->goal(c.shift, c.clearance, plan.clamped);
+  // LIN tilt keeps the TCP fixed: place it so the lip lands on the goal at the design angle.
+  const tf2::Vector3 pour = b->tcp_for(goal, c.design_angle_deg);
+  plan.lip = to_point(goal);
+  plan.raise = b->raise_at(pour, c.approach_margin);
+  plan.lowered = to_pose(pour, b->hand);
+  plan.above = to_pose(pour + tf2::Vector3(0, 0, plan.raise), b->hand);
+  plan.tilted = to_pose(pour, b->tilt(c.angle_deg) * b->hand);
   for (double a : c.fallback_angles_deg) {
-    plan.fallbacks.push_back(to_pose(pour, tf2::Quaternion(tilt_axis, a * M_PI / 180) * hand));
+    plan.fallbacks.push_back(to_pose(pour, b->tilt(a) * b->hand));
+  }
+  return plan;
+}
+
+std::optional<PourSweepPlan> plan_pour_sweep(const geometry_msgs::msg::Pose & tcp,
+    const geometry_msgs::msg::Pose & basket_pose,
+    double cup_height,
+    const PourConfig & c,
+    std::string & reason) {
+  const auto b = pour_base(tcp, basket_pose, cup_height, c, reason);
+  if (!b) return std::nullopt;
+  PourSweepPlan plan;
+  const tf2::Vector3 start_goal =
+      b->goal(c.sweep_start_shift, c.sweep_clearance, plan.start_clamped);
+  const tf2::Vector3 end_goal = b->goal(c.sweep_end_shift, c.sweep_clearance, plan.end_clamped);
+  const tf2::Vector3 mid_goal = start_goal.lerp(end_goal, .5);
+  plan.start_lip = to_point(start_goal);
+  plan.mid_lip = to_point(mid_goal);
+  plan.end_lip = to_point(end_goal);
+  const tf2::Vector3 lip_local = tf2::quatRotate(b->hand.inverse(), b->lip - b->turned);
+  plan.lip_in_tcp.x = lip_local.x();
+  plan.lip_in_tcp.y = lip_local.y();
+  plan.lip_in_tcp.z = lip_local.z();
+  const tf2::Vector3 start = b->tcp_for(start_goal, c.sweep_start_angle_deg);
+  plan.raise = b->raise_at(start, c.approach_margin);
+  plan.lowered = to_pose(start, b->hand);
+  plan.above = to_pose(start + tf2::Vector3(0, 0, plan.raise), b->hand);
+  plan.tilted = to_pose(start, b->tilt(c.sweep_start_angle_deg) * b->hand);
+  const tf2::Vector3 high_goal = start_goal + tf2::Vector3(0, 0, plan.raise);
+  plan.high = to_pose(b->tcp_for(high_goal, c.sweep_high_angle_deg),
+      b->tilt(c.sweep_high_angle_deg) * b->hand);
+  plan.end_angles.push_back(c.angle_deg);
+  plan.end_angles.insert(
+      plan.end_angles.end(), c.fallback_angles_deg.begin(), c.fallback_angles_deg.end());
+  for (double a : plan.end_angles) {
+    const tf2::Vector3 end = b->tcp_for(end_goal, a);
+    const double raise = b->raise_at(end, c.approach_margin);
+    const double lift = std::max(c.sweep_lift, raise);
+    const tf2::Quaternion tilted = b->tilt(a) * b->hand;
+    plan.ends.push_back(to_pose(end, tilted));
+    const double mid_angle = (c.sweep_start_angle_deg + a) / 2;
+    plan.sweep_mids.push_back(
+        to_pose(b->tcp_for(mid_goal, mid_angle), b->tilt(mid_angle) * b->hand));
+    plan.lift_mids.push_back(
+        to_pose(end + tf2::Vector3(0, 0, lift / 2), tilted.slerp(b->hand, .5)));
+    plan.lifts.push_back(to_pose(end + tf2::Vector3(0, 0, lift), b->hand));
+    plan.uprights.push_back(to_pose(end, b->hand));
+    plan.end_raises.push_back(raise);
   }
   return plan;
 }

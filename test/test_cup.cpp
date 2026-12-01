@@ -3711,11 +3711,14 @@ TEST(PourGeometry, SweepPutsTheLipOnTheStartAndEndTargets) {
     std::string reason;
     const auto plan = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
     ASSERT_TRUE(plan) << reason;
-    const double height = basket.position.z + pc.wall_height + pc.clearance;
+    const double height = basket.position.z + pc.wall_height + pc.sweep_clearance;
     EXPECT_NEAR(plan->start_lip.z, height, 1e-9);
     EXPECT_NEAR(plan->end_lip.z, height, 1e-9);
     EXPECT_GT(plan->start_lip.y, plan->end_lip.y + .05); // Sweeps robot left to right.
     EXPECT_LT((lip_at(*plan, plan->tilted) - vec(plan->start_lip)).length(), 1e-3);
+    // High tilt: lip straight above the start target by the approach raise.
+    EXPECT_LT((lip_at(*plan, plan->high) - vec(plan->start_lip) -
+                  tf2::Vector3(0, 0, plan->raise)).length(), 1e-3);
     ASSERT_EQ(plan->ends.size(), 1u + pc.fallback_angles_deg.size());
     ASSERT_EQ(plan->end_angles, (std::vector<double>{130, 115, 100}));
     for (const auto & end : plan->ends) {
@@ -3729,31 +3732,82 @@ TEST(PourGeometry, SweepPutsTheLipOnTheStartAndEndTargets) {
       EXPECT_NEAR(plan->uprights[i].position.y, plan->ends[i].position.y, 1e-9);
       EXPECT_NEAR(plan->uprights[i].position.z, plan->ends[i].position.z, 1e-9);
       EXPECT_GE(plan->end_raises[i], 0.0);
+      // Lift: straight up from the end TCP, upright hand, at least the needed raise.
+      EXPECT_NEAR(plan->lifts[i].position.x, plan->ends[i].position.x, 1e-9);
+      EXPECT_NEAR(plan->lifts[i].position.y, plan->ends[i].position.y, 1e-9);
+      EXPECT_NEAR(plan->lifts[i].position.z - plan->ends[i].position.z,
+          std::max(pc.sweep_lift, plan->end_raises[i]), 1e-9);
+      EXPECT_EQ(plan->lifts[i].orientation, plan->lowered.orientation);
+      // Lift midpoint: halfway up, half untilted.
+      EXPECT_NEAR(plan->lift_mids[i].position.y, plan->ends[i].position.y, 1e-9);
+      EXPECT_NEAR(plan->lift_mids[i].position.z,
+          (plan->ends[i].position.z + plan->lifts[i].position.z) / 2, 1e-9);
+      tf2::Quaternion qe, qm, qu;
+      tf2::fromMsg(plan->ends[i].orientation, qe);
+      tf2::fromMsg(plan->lift_mids[i].orientation, qm);
+      tf2::fromMsg(plan->lifts[i].orientation, qu);
+      EXPECT_NEAR(qe.angleShortestPath(qm), qm.angleShortestPath(qu), 1e-6);
     }
   }
 }
 
-TEST(PourGeometry, SweepLipStaysNearTheLineBetweenTheTargets) {
-  const auto pc = sweep_config();
+TEST(PourGeometry, SweepClearanceLowersTheLipAndRaisesTheApproach) {
+  auto pc = sweep_config();
+  const auto basket = basket_at(.412, -.247, .725, 90);
   std::string reason;
-  const auto plan = plan_pour_sweep(hold_pose(), basket_at(.412, -.247, .725, 90), .165, pc, reason);
+  const auto high = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+  pc.sweep_clearance = .03;
+  const auto low = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+  ASSERT_TRUE(high && low) << reason;
+  EXPECT_NEAR(high->start_lip.z - low->start_lip.z, .115 - .03, 1e-9);
+  EXPECT_NEAR(high->tilted.position.z - low->tilted.position.z, .085, 1e-9);
+  EXPECT_GT(low->raise, high->raise); // The upright cup still clears the walls.
+  EXPECT_NEAR(low->above.position.z - low->tilted.position.z, low->raise, 1e-9);
+  for (size_t i = 0; i < low->ends.size(); ++i) {
+    EXPECT_GE(low->lifts[i].position.z - low->ends[i].position.z, low->end_raises[i] - 1e-9);
+  }
+  // The round trip keeps its own clearance.
+  const auto trip = plan_pour(hold_pose(), basket, .165, pc, reason);
+  const auto base = plan_pour(hold_pose(), basket, .165, PourConfig{}, reason);
+  ASSERT_TRUE(trip && base) << reason;
+  EXPECT_EQ(trip->tilted, base->tilted);
+}
+
+TEST(PourGeometry, SweepLipMovesLeftToRightAtTheTargetHeight) {
+  auto pc = sweep_config();
+  pc.sweep_start_shift = .075;
+  pc.sweep_start_angle_deg = 95;
+  pc.sweep_clearance = .03;
+  const auto basket = basket_at(.412, -.247, .725, 90);
+  std::string reason;
+  const auto plan = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
   ASSERT_TRUE(plan) << reason;
-  const auto a = vec(plan->start_lip), b = vec(plan->end_lip);
-  const auto line = (b - a).normalized();
-  const double floor = a.z() - .01;
-  tf2::Quaternion qs, qe;
-  tf2::fromMsg(plan->tilted.orientation, qs);
-  for (const auto & end : plan->ends) {
-    tf2::fromMsg(end.orientation, qe);
-    // Pilz LIN: TCP position on a line, orientation by slerp.
-    for (int i = 0; i <= 10; ++i) {
-      const double u = i / 10.0;
-      const auto p = vec(plan->tilted.position).lerp(vec(end.position), u);
-      const auto lip = lip_at(*plan, p, qs.slerp(qe, u));
-      const auto along = (lip - a).dot(line);
-      EXPECT_LT((lip - a - line * along).length(), .01) << "u=" << u;
-      EXPECT_GE(lip.z(), floor) << "u=" << u;
-    }
+  EXPECT_GT(plan->start_lip.y, basket.position.y);
+  EXPECT_LT(plan->end_lip.y, basket.position.y);
+  ASSERT_EQ(plan->sweep_mids.size(), plan->ends.size());
+  const auto start_lip = vec(plan->start_lip), mid_lip = vec(plan->mid_lip);
+  const auto end_lip = vec(plan->end_lip);
+  for (size_t angle = 0; angle < plan->ends.size(); ++angle) {
+    const auto & middle = plan->sweep_mids[angle];
+    EXPECT_LT((lip_at(*plan, middle) - mid_lip).length(), 1e-6);
+    const auto check_segment = [&](const auto & start, const auto & end, const auto & from,
+                                   const auto & to) {
+      tf2::Quaternion qs, qe;
+      tf2::fromMsg(start.orientation, qs);
+      tf2::fromMsg(end.orientation, qe);
+      double previous_y = from.y() + 1e-6;
+      // Pilz LIN interpolates position and orientation separately between lip targets.
+      for (int sample = 0; sample <= 20; ++sample) {
+        const double u = sample / 20.0;
+        const auto p = vec(start.position).lerp(vec(end.position), u);
+        const auto lip = lip_at(*plan, p, qs.slerp(qe, u));
+        EXPECT_LT((lip - from.lerp(to, u)).length(), .001) << "u=" << u;
+        EXPECT_LE(lip.y(), previous_y + 1e-6);
+        previous_y = lip.y();
+      }
+    };
+    check_segment(plan->tilted, middle, start_lip, mid_lip);
+    check_segment(middle, plan->ends[angle], mid_lip, end_lip);
   }
 }
 
@@ -3817,6 +3871,16 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_TRUE(rejected([](PourConfig & c) {
     c.sweep_hold = std::numeric_limits<double>::quiet_NaN();
   }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_lift = -.01; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_lift = .21; }));
+  EXPECT_FALSE(rejected([](PourConfig & c) { c.sweep_lift = 0; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_clearance = -.01; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_clearance = .21; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_tilt_speed = 0; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_tilt_speed = 1.1; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_tilt_acceleration = 0; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_high_angle_deg = 101; })); // Above start.
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_high_angle_deg = 5; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.fallback_angles_deg = {115, 100}; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.design_angle_deg = 120; })); // Unused in sweep.
   PourConfig off; // The round trip ignores the sweep angle relations.
@@ -3831,6 +3895,11 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_DOUBLE_EQ(loaded.sweep_end_shift, -.1);
   EXPECT_DOUBLE_EQ(loaded.sweep_hold, .5);
   EXPECT_DOUBLE_EQ(loaded.sweep_start_angle_deg, 100);
+  EXPECT_DOUBLE_EQ(loaded.sweep_lift, .06);
+  EXPECT_DOUBLE_EQ(loaded.sweep_clearance, .115);
+  EXPECT_DOUBLE_EQ(loaded.sweep_tilt_speed, .5);
+  EXPECT_DOUBLE_EQ(loaded.sweep_tilt_acceleration, .25);
+  EXPECT_DOUBLE_EQ(loaded.sweep_high_angle_deg, 85);
   EXPECT_TRUE(node->describe_parameter("pour.sweep_enabled").read_only);
   rclcpp::NodeOptions bad;
   bad.parameter_overrides({rclcpp::Parameter("pour.sweep_enabled", true),
@@ -3844,6 +3913,9 @@ protected:
   void SetUp() override {
     CupPourFixture::SetUp();
     pc.sweep_enabled = true;
+    pc.sweep_clearance = .03;
+    pc.sweep_tilt_speed = .9;
+    pc.sweep_tilt_acceleration = .45;
   }
 
   std::optional<PourSweepPlan> expected_plan() {
@@ -3889,7 +3961,7 @@ protected:
   }
 };
 
-TEST_F(CupSweepFixture, SweepsAsOneChainThenHoldsAndReturnsDirectly) {
+TEST_F(CupSweepFixture, SweepsAsOneChainThenHoldsLiftsAndReturns) {
   basket();
   const auto plan = expected_plan();
   ASSERT_TRUE(plan);
@@ -3900,27 +3972,50 @@ TEST_F(CupSweepFixture, SweepsAsOneChainThenHoldsAndReturnsDirectly) {
   ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
   EXPECT_TRUE(executor.round_trips.empty());
   ASSERT_EQ(executor.continuous.size(), 1u);
-  ASSERT_EQ(executor.continuous.front().size(), 2u);
-  std::vector<std::string> expected = {"pour_above"};
-  if (plan->raise > 0) expected.push_back("pour_lower");
-  for (const char * name : {"pour_tilt", "pour_sweep", "pour_hold", "pour_return"}) {
-    expected.push_back(name);
-  }
-  EXPECT_EQ(names(), expected);
-  const auto & chain = executor.continuous.front();
+  ASSERT_EQ(executor.continuous[0].size(), 4u);
+  EXPECT_EQ(names(), (std::vector<std::string>{"pour_above", "pour_tilt", "pour_lower",
+      "pour_sweep_mid", "pour_sweep", "pour_hold", "pour_lift_mid", "pour_lift", "pour_return"}));
+  const auto & above = executor.steps.front();
+  EXPECT_NEAR(above.target[2], plan->above.position.z, 1e-6);
+  const auto & chain = executor.continuous[0];
   EXPECT_EQ(chain[0].name, "pour_tilt");
-  EXPECT_EQ(chain[0].type, "linear");
-  EXPECT_DOUBLE_EQ(chain[0].velocity_scale, pc.tilt_speed);
-  EXPECT_DOUBLE_EQ(chain[0].acceleration_scale, pc.tilt_acceleration);
-  EXPECT_NEAR(chain[0].target[0], plan->tilted.position.x, 1e-6);
-  EXPECT_NEAR(chain[0].target[1], plan->tilted.position.y, 1e-6);
-  EXPECT_EQ(chain[1].name, "pour_sweep");
-  EXPECT_EQ(chain[1].type, "linear");
-  EXPECT_DOUBLE_EQ(chain[1].velocity_scale, pc.sweep_speed);
-  EXPECT_DOUBLE_EQ(chain[1].acceleration_scale, pc.sweep_acceleration);
-  EXPECT_NEAR(chain[1].target[0], plan->ends[0].position.x, 1e-6);
-  EXPECT_NEAR(chain[1].target[1], plan->ends[0].position.y, 1e-6);
-  EXPECT_NEAR(chain[1].target[2], plan->ends[0].position.z, 1e-6);
+  EXPECT_EQ(chain[0].type, "pose");
+  EXPECT_DOUBLE_EQ(chain[0].velocity_scale, pc.sweep_tilt_speed);
+  EXPECT_DOUBLE_EQ(chain[0].acceleration_scale, pc.sweep_tilt_acceleration);
+  EXPECT_NEAR(chain[0].target[0], plan->high.position.x, 1e-6);
+  EXPECT_NEAR(chain[0].target[1], plan->high.position.y, 1e-6);
+  EXPECT_NEAR(chain[0].target[2], plan->high.position.z, 1e-6);
+  EXPECT_TRUE(chain[0].endpoints_only); // Turns: checked joint lines, not dense LIN knots.
+  EXPECT_EQ(chain[1].name, "pour_lower");
+  EXPECT_FALSE(chain[1].endpoints_only); // Straight down onto the start target.
+  EXPECT_NEAR(chain[1].target[2], plan->tilted.position.z, 1e-6);
+  EXPECT_NEAR(chain[1].target[6], plan->tilted.orientation.w, 1e-6);
+  EXPECT_EQ(chain[2].name, "pour_sweep_mid");
+  EXPECT_NEAR(chain[2].target[2], plan->sweep_mids[0].position.z, 1e-6);
+  ASSERT_TRUE(chain[2].point_path && chain[3].point_path);
+  EXPECT_EQ(chain[2].point_path->start, plan->start_lip);
+  EXPECT_EQ(chain[2].point_path->end, plan->mid_lip);
+  EXPECT_EQ(chain[3].point_path->start, plan->mid_lip);
+  EXPECT_EQ(chain[3].point_path->end, plan->end_lip);
+  const auto & sweep_end = chain.back();
+  EXPECT_FALSE(sweep_end.endpoints_only);
+  EXPECT_EQ(sweep_end.name, "pour_sweep");
+  EXPECT_EQ(sweep_end.type, "linear");
+  EXPECT_DOUBLE_EQ(sweep_end.velocity_scale, pc.sweep_speed);
+  EXPECT_DOUBLE_EQ(sweep_end.acceleration_scale, pc.sweep_acceleration);
+  EXPECT_NEAR(sweep_end.target[0], plan->ends[0].position.x, 1e-6);
+  EXPECT_NEAR(sweep_end.target[1], plan->ends[0].position.y, 1e-6);
+  EXPECT_NEAR(sweep_end.target[2], plan->ends[0].position.z, 1e-6);
+  const auto & lift_mid = executor.steps[executor.steps.size() - 3];
+  EXPECT_EQ(lift_mid.name, "pour_lift_mid");
+  EXPECT_EQ(lift_mid.type, "pose");
+  const auto & lift = executor.steps[executor.steps.size() - 2];
+  EXPECT_EQ(lift.name, "pour_lift");
+  EXPECT_EQ(lift.type, "linear");
+  EXPECT_DOUBLE_EQ(lift.velocity_scale, pc.tilt_speed);
+  EXPECT_DOUBLE_EQ(lift.acceleration_scale, pc.tilt_acceleration);
+  EXPECT_NEAR(lift.target[2], plan->lifts[0].position.z, 1e-6);
+  EXPECT_NEAR(lift.target[6], plan->lowered.orientation.w, 1e-6);
   const auto hold = std::find_if(executor.steps.begin(), executor.steps.end(),
       [](const Step & s) { return s.name == "pour_hold"; });
   ASSERT_NE(hold, executor.steps.end());
@@ -3928,7 +4023,8 @@ TEST_F(CupSweepFixture, SweepsAsOneChainThenHoldsAndReturnsDirectly) {
   EXPECT_EQ(executor.steps.back().type, "joint");
   EXPECT_EQ(executor.steps.back().target, std::vector<double>{0.0}); // Start joints.
   EXPECT_EQ(context->snapshot().phase, "CUP_POUR_COMPLETE");
-  EXPECT_NE(pour.result().detail.find("100 -> 130"), std::string::npos) << pour.result().detail;
+  EXPECT_NE(pour.result().detail.find("100 -> 130 deg (joint-line tilt)"), std::string::npos)
+      << pour.result().detail;
   EXPECT_TRUE(scene.scenes.empty());
 }
 
@@ -3950,6 +4046,28 @@ TEST_F(CupSweepFixture, TheChainIsTickedByThePour) {
   EXPECT_TRUE(pour.running());
 }
 
+TEST_F(CupSweepFixture, JointLineTiltRejectedFallsBackToTheLinTiltAtTheSameAngle) {
+  basket();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_sweep", 1);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  ASSERT_GE(executor.continuous.size(), 2u);
+  const auto & lin_chain = executor.continuous[1];
+  ASSERT_EQ(lin_chain.size(), 3u); // pour_tilt straight down to the start, then the sweep.
+  EXPECT_EQ(lin_chain[0].name, "pour_tilt");
+  EXPECT_FALSE(lin_chain[0].endpoints_only);
+  EXPECT_NEAR(lin_chain[0].target[2], plan->tilted.position.z, 1e-6);
+  EXPECT_NEAR(lin_chain.back().target[2], plan->ends[0].position.z, 1e-6); // Same end angle.
+  const auto & detail = pour.result().detail;
+  EXPECT_NE(detail.find("130 deg sweep (joint-line tilt) failed before moving (failure 1)"),
+      std::string::npos) << detail;
+  EXPECT_NE(detail.find("100 -> 130 deg (LIN tilt)"), std::string::npos) << detail;
+}
+
 TEST_F(CupSweepFixture, ChainFailureBeforeMotionRetriesSmallerEndAngles) {
   basket();
   const auto plan = expected_plan();
@@ -3957,20 +4075,24 @@ TEST_F(CupSweepFixture, ChainFailureBeforeMotionRetriesSmallerEndAngles) {
   CupPourMotion pour(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
-  run_failing(pour, "pour_sweep", 2);
+  run_failing(pour, "pour_sweep", 4); // Both tilts at 130 and at 115.
   ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  ASSERT_EQ(executor.continuous.size(), 3u);
-  for (size_t i = 0; i < 3; ++i) {
-    EXPECT_NEAR(executor.continuous[i][1].target[2], plan->ends[i].position.z, 1e-6);
-    EXPECT_EQ(executor.continuous[i][0].target, executor.continuous[0][0].target); // Same start.
+  ASSERT_EQ(executor.continuous.size(), 5u);
+  for (size_t i = 0; i < 5; ++i) {
+    EXPECT_NEAR(executor.continuous[i].back().target[2], plan->ends[i / 2].position.z, 1e-6);
+    EXPECT_EQ(executor.continuous[i].size(), i % 2 ? 3u : 4u); // Joint-line, then LIN.
   }
   const auto & detail = pour.result().detail;
-  EXPECT_NE(detail.find("100 -> 100"), std::string::npos) << detail;
-  EXPECT_NE(detail.find("130 deg sweep failed before moving (failure 1)"), std::string::npos)
-      << detail;
-  EXPECT_NE(detail.find("115 deg sweep failed before moving (failure 2)"), std::string::npos)
-      << detail;
+  EXPECT_NE(detail.find("100 -> 100 deg (joint-line tilt)"), std::string::npos) << detail;
+  EXPECT_NE(detail.find("130 deg sweep (LIN tilt) failed before moving (failure 2)"),
+      std::string::npos) << detail;
+  EXPECT_NE(detail.find("115 deg sweep (LIN tilt) failed before moving (failure 4)"),
+      std::string::npos) << detail;
   EXPECT_EQ(executor.steps.back().name, "pour_return");
+  const auto lift = std::find_if(executor.steps.begin(), executor.steps.end(),
+      [](const Step & s) { return s.name == "pour_lift"; });
+  ASSERT_NE(lift, executor.steps.end());
+  EXPECT_NEAR(lift->target[1], plan->lifts[2].position.y, 1e-6); // Lift of the 100 deg end.
 }
 
 TEST_F(CupSweepFixture, ChainStopsWhenEveryEndAngleFails) {
@@ -3980,7 +4102,7 @@ TEST_F(CupSweepFixture, ChainStopsWhenEveryEndAngleFails) {
   ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
   run_failing(pour, "pour_sweep", 99);
   EXPECT_EQ(pour.result().state, "FAILED");
-  EXPECT_EQ(executor.continuous.size(), 3u);
+  EXPECT_EQ(executor.continuous.size(), 6u); // Joint-line and LIN tilt at each end angle.
   EXPECT_EQ(executor.steps.back().name, "pour_sweep"); // Never holds or returns.
 }
 
@@ -4006,34 +4128,75 @@ TEST_F(CupSweepFixture, ChainFailureAfterTheArmMovedIsNotRetried) {
   EXPECT_EQ(executor.steps.back().name, "pour_sweep");
 }
 
-TEST_F(CupSweepFixture, ReturnFailureBeforeMotionStandsTheCupUpFirst) {
+TEST_F(CupSweepFixture, LiftRejectedBeforeMotionFallsBackToLin) {
   basket();
-  const auto plan = expected_plan();
-  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_lift_mid", 1);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  std::vector<Step> mids;
+  for (const auto & step : executor.steps) {
+    if (step.name == "pour_lift_mid") mids.push_back(step);
+  }
+  ASSERT_EQ(mids.size(), 2u);
+  EXPECT_EQ(mids[0].type, "pose");
+  EXPECT_EQ(mids[1].type, "linear");
+  EXPECT_EQ(mids[0].target, mids[1].target);
+  EXPECT_EQ(executor.steps.back().name, "pour_return");
+  EXPECT_NE(pour.result().detail.find("pour_lift_mid (PTP) failed before moving (failure 1)"),
+      std::string::npos) << pour.result().detail;
+}
+
+TEST_F(CupSweepFixture, LiftFailingTwiceLeavesTheCupTiltedOverTheBasket) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_lift_mid", 99);
+  EXPECT_EQ(pour.result().state, "FAILED");
+  const auto steps = names();
+  EXPECT_EQ(std::count(steps.begin(), steps.end(), "pour_lift_mid"), 2);
+  EXPECT_EQ(steps.back(), "pour_lift_mid"); // Never returns, never untilts in place.
+  EXPECT_NE(pour.result().detail.find("may still be tilted over the basket"), std::string::npos)
+      << pour.result().detail;
+}
+
+TEST_F(CupSweepFixture, LiftFailureAfterTheArmMovedIsNotRetried) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 80 && pour.running(); ++i) {
+    feedback();
+    if (executor.current.state == ExecutionState::Running &&
+        executor.steps.back().name == "pour_lift") {
+      move_right_arm();
+      executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "tracking error"};
+      pour.tick();
+      break;
+    }
+    complete();
+    pour.tick();
+  }
+  EXPECT_EQ(pour.result().state, "FAILED");
+  EXPECT_EQ(executor.continuous.size(), 1u);
+  EXPECT_EQ(executor.steps.back().name, "pour_lift");
+  EXPECT_EQ(pour.result().last_completed_step, "pour_lift_mid");
+  EXPECT_NE(pour.result().detail.find("may still be tilted over the basket"), std::string::npos)
+      << pour.result().detail;
+}
+
+TEST_F(CupSweepFixture, ReturnFailureAfterTheLiftIsNotRescued) {
+  basket();
   CupPourMotion pour(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
   run_failing(pour, "pour_return", 1);
-  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  auto all = names();
-  const auto hold = std::find(all.begin(), all.end(), "pour_hold");
-  ASSERT_NE(hold, all.end());
-  std::vector<std::string> tail(hold, all.end());
-  std::vector<std::string> expected = {"pour_hold", "pour_return", "pour_untilt"};
-  if (plan->end_raises[0] > 0) expected.push_back("pour_raise");
-  expected.push_back("pour_return");
-  EXPECT_EQ(tail, expected);
-  const auto untilt = std::find_if(executor.steps.begin(), executor.steps.end(),
-      [](const Step & s) { return s.name == "pour_untilt"; });
-  ASSERT_NE(untilt, executor.steps.end());
-  EXPECT_EQ(untilt->type, "linear");
-  EXPECT_DOUBLE_EQ(untilt->velocity_scale, pc.tilt_speed);
-  EXPECT_NEAR(untilt->target[0], plan->ends[0].position.x, 1e-6);
-  EXPECT_NEAR(untilt->target[1], plan->ends[0].position.y, 1e-6);
-  EXPECT_NEAR(untilt->target[2], plan->ends[0].position.z, 1e-6);
-  EXPECT_NEAR(untilt->target[6], plan->lowered.orientation.w, 1e-6); // Upright hand.
-  EXPECT_NE(pour.result().detail.find("return fallback"), std::string::npos)
-      << pour.result().detail;
+  EXPECT_EQ(pour.result().state, "FAILED"); // Cup already upright above the basket.
+  EXPECT_EQ(executor.steps.back().name, "pour_return");
+  const auto all = names();
+  EXPECT_EQ(std::count(all.begin(), all.end(), "pour_untilt"), 0);
 }
 
 TEST_F(CupSweepFixture, ReturnFailureAfterTheArmMovedFails) {

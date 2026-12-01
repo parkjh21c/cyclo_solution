@@ -2,6 +2,7 @@
 #include "demo_1f/runtime/execution/round_trip_path.hpp"
 #include "demo_1f/runtime/execution/trajectory_smoother.hpp"
 #include <chrono>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
 #include <rclcpp/duration.hpp>
@@ -413,6 +414,34 @@ TEST_F(SmootherTest, TcpLineToleranceChecksTheExecutedTcpPath) {
   EXPECT_NO_THROW(validate_smooth_path(path, {first}, config, *scene));
   first.arm = "right"; // No TCP for this arm.
   EXPECT_THROW(validate_smooth_path(path, {first}, config, *scene), std::runtime_error);
+}
+
+TEST_F(SmootherTest, OffsetPointCheckMeasuresTheArcAndRejectsReversals) {
+  config.planning_frame = "base";
+  config.arms["left"].tcp = "two";
+  first.arm = "left";
+  CartesianPointPath point;
+  point.offset.x = .5;
+  point.start.x = 1.;
+  point.end.x = .5 + .5 * std::cos(.4);
+  point.end.z = -.5 * std::sin(.4);
+  point.tolerance = .005;
+  first.point_path = point;
+  // j2 rotates the offset point without translating the TCP itself.
+  auto path = smooth_segments({segment({{0, 0}, {0, .4}})}, {first}, config, model);
+  EXPECT_THROW(validate_smooth_path(path, {first}, config, *scene), std::runtime_error);
+  first.point_path->tolerance = .015;
+  EXPECT_NO_THROW(validate_smooth_path(path, {first}, config, *scene));
+  // Small j1 offsets keep both reversal points through joint-path simplification.
+  path = smooth_segments({segment({{0, 0}, {.006, .3}, {-.006, .2}, {0, .4}})},
+      {first}, config, model);
+  ASSERT_EQ(path.knots, 4u);
+  try {
+    validate_smooth_path(path, {first}, config, *scene);
+    FAIL() << "A reversal along the sweep passed validation";
+  } catch (const std::runtime_error & error) {
+    EXPECT_NE(std::string(error.what()).find("reverses"), std::string::npos) << error.what();
+  }
 }
 
 TEST_F(SmootherTest, RejectsBoundsAndDiscontinuousPlanningStarts) {

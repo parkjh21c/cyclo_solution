@@ -110,11 +110,22 @@ TCP로 목표를 계산합니다(`pour_geometry.cpp`, 설정은 `config/demo.yam
 | `pour_return` | 시작할 때의 관절값으로 복귀 | Pilz PTP(관절) |
 
 **sweep 모드** (`pour.sweep_enabled: true`, 2026-11-30 기본): 위 표는 `false`일 때(왕복) 동작입니다. sweep에서는
-`pour_above`(→`pour_lower`) → `pour_tilt`(시작 TCP 고정, 100°) + `pour_sweep`(끝 TCP까지 직선 이동하며 130°로,
-Pilz LIN 위치 직선 + 자세 slerp)을 한 팔 LIN 체인 하나로 연속 실행 → `pour_hold`(`sweep_hold` 1 s) → `pour_return`.
-립 목표는 시작 `sweep_start_shift`(0), 끝 `sweep_end_shift`(−0.12), 둘 다 림 안쪽 clamp. 체인이 움직이기 전 실패하면
-끝 각도 115°, 100°로 재시도하고, `pour_return`이 움직이기 전 실패하면 끝 TCP에서 세우기(`pour_untilt`) → 필요하면
-`pour_raise` → `pour_return`을 다시 합니다. 체인 경로는 스무딩 후 실행 전에 충돌 검사됩니다.
+`pour_above`(세운 컵을 벽 위로) → [`pour_tilt`(높은 곳에서 85°까지 관절 직선) + `pour_lower`(립을 시작점 위로 곧장 내리며 95°로,
+벽 위 `sweep_clearance` 0.03 m) + `pour_sweep_mid`(립을 시작·끝 목표의 가운데로, 110°) + `pour_sweep`(끝
+TCP까지, 125°)] 한 팔 체인 → `pour_hold`(`sweep_hold` 1 s) →
+[`pour_lift_mid` + `pour_lift`](끝 TCP에서 `max(sweep_lift 0.06, 필요한 raise)` 올리며 세우기) → `pour_return`.
+sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 립 점(TCP에 고정된 점)이 목표 직선에서 5 mm 넘게
+벗어나거나 진행 방향 반대로 5 mm 넘게 움직이면 실행 전에 거부합니다(`Step::point_path`).
+기울어진 끝에서 바로 관절 복귀하면 경로가 컵을 바구니 바닥·경사면으로 끌고 가서(2026-11-30 계획 검사) lift를 넣었고,
+130°를 한 번에 세우는 LIN 목표는 로봇에서 IK 실패(-31)가 나서 두 구간으로 나눴습니다.
+속도: `pour_tilt`(PTP, `endpoints_only`)와 `pour_lift_mid`(PTP)는 `sweep_tilt_speed`/`sweep_tilt_acceleration`(1.0/0.5)
+관절 직선, `pour_lower`와 sweep 두 구간은 `sweep_speed`/`sweep_acceleration`(0.3/0.15) LIN, `pour_lift`와 LIN fallback은
+`tilt_speed`/`tilt_acceleration`(0.5/0.25) LIN입니다(촘촘한 LIN 기울이기는 jerk 제한 때문에 느렸음).
+립 목표는 시작 `sweep_start_shift`(+0.075, 로봇 왼쪽), 끝 `sweep_end_shift`(−0.12), 둘 다 림 안쪽 clamp. 체인이 움직이기 전 실패하면
+같은 각도의 LIN 기울이기(세운 컵에서 시작점까지 LIN 하나)로, 그다음 끝 각도 115°, 100°로 재시도하고, `pour_lift_mid`(PTP)가 움직이기 전 실패하면 LIN `pour_lift_mid` + `pour_lift`로 한 번 더 시도한 뒤 실패합니다(컵은 바구니 위에 기울어진 채;
+립이 낮아 제자리 세우기는 컵 바닥이 바구니 바닥에 닿으므로 fallback 없음). lift 뒤 `pour_return` 실패도 그대로 실패입니다.
+체인 경로는 스무딩 후 실행 전에 충돌 검사됩니다. 로봇 실행(2026-12-01, 바구니 (0.402, −0.221) yaw 89.6°): 재시도 없이 성공,
+합계 21.0 s(pour_above 2.8, 기울이기~sweep 9.9, hold 1.0, lift 1.9 + 2.6, 복귀 2.7).
 
 - 계산: 넘김 자세에서 컵 축은 TCP 4 cm 뒤, 컵 바닥은 TCP 12 cm 아래입니다. 130°에서 컵 입구가 바구니 중심에서
   오른쪽 5 cm(`shift: -0.05`), 벽 위 9 cm(`clearance: 0.09`)에 오도록 TCP를 정합니다. 바구니 (0.412, −0.247)에서

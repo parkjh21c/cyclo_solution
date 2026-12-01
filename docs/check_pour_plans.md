@@ -10,6 +10,28 @@
 - Require the current TCP to be within the production transfer-hold tolerance. Always plan `pour_above` with PTP, followed by `pour_lower` with LIN when `plan_pour` requires it. Apply each returned final joint position to the complete local robot state, preserving other joints and attached bodies. Check trajectory structure using the existing round-trip validator, and reject a changed planning start.
 - Freeze the resulting complete pre-tilt state. Each angle gets its own copy, so a previous tilt result cannot become the next angle's start. Each MoveGroup request carries the complete private scene and explicit non-diff robot state.
 
+## Sweep mode (`pour.sweep_enabled: true`)
+
+With the live config in sweep mode the tool calls `plan_pour_sweep` instead of `plan_pour` and prints the start/end lip
+targets (at `sweep_clearance` above the wall top), their `clamped` flags, the start `raise`, and each end angle's
+end-TCP raise. After `pour_above` (the upright cup stays raised above the walls) it freezes the pre-tilt
+state and, for each live end angle (`angle_deg`, then `fallback_angles_deg`) from its own copy of that state:
+
+1. `pour_tilt end_angle=N` (PTP, sweep tilt speed) to `sweep_high_angle_deg` with the lip straight above the start
+   target, then `pour_lower end_angle=N` (LIN) down onto the start at `sweep_start_angle_deg`. If the fast chain is
+   rejected during planning or validation, retry with one LIN tilt to the start.
+2. `pour_sweep_mid end_angle=N` then `pour_sweep end_angle=N` (LIN, `sweep_speed`/`sweep_acceleration`) through the
+   middle and right edge of the sweep. Smooth the entire tilt-to-sweep chain and check joint limits, collisions, and
+   the lip's distance from its target line and reverse travel. Each lip-path limit is 5 mm.
+3. `pour_lift_mid end_angle=N` (PTP with LIN fallback), then `pour_lift end_angle=N` (LIN, `tilt_speed` and
+   `tilt_acceleration`). The two steps raise the TCP by `max(sweep_lift, end raise)` while bringing the cup upright.
+   The second step checks the straight TCP rise from the planned midpoint before the return.
+4. `pour_return end_angle=N` (joint PTP, `ptp_speed`) to the transfer-hold joints.
+
+Each angle ends with one line `sweep end_angle=N result=OK|CHAIN_FAILED|LIFT_FAILED|RETURN_FAILED`. Exit 0 means every
+end angle plans through the return. The tool uses production smoothing and validation on the tilt-to-sweep chain.
+Each lift is planned from the previous step's planned joint state. Production plans each lift from live joint feedback.
+
 ## Basket evidence
 
 The tool plans from the retained `/demo/basket_pose` observation, as `/pour_cup` does; it must be a valid pose in the live planning frame. It prints the basket, `pour.shift`, the lip target, and whether the lip target was clamped inside the rim. The scene must already hold the `basket_*` collision objects for that observation; the tool does not move them. Confirm the observer's scene update succeeded before checking.

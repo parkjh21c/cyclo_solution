@@ -1,6 +1,7 @@
 #pragma once
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/pose.hpp>
+#include <geometry_msgs/msg/vector3.hpp>
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
 #include <string>
@@ -29,6 +30,17 @@ struct PourConfig {
   double hold_tolerance{.02};   // TCP distance from the transfer hold pose allowed at start.
   double inner_length{.295}, inner_width{.21}; // Basket inside at the rim (ffw_grasp task).
   double inner_margin{.03};     // Lip target kept this far inside the rim, any basket yaw.
+  // Sweep mode: tilt to the start angle, then follow the lip targets while tilting to angle_deg.
+  bool sweep_enabled{false};
+  double sweep_start_angle_deg{100};
+  double sweep_high_angle_deg{85}; // Fast tilt up high, below the angle that spills.
+  double sweep_start_shift{0};     // Start lip target along the direction from the basket center.
+  double sweep_end_shift{-.12};    // End lip target; angle_deg and fallbacks are end angles.
+  double sweep_speed{.3}, sweep_acceleration{.15};
+  double sweep_hold{1.0};          // Pause at the end before the lift and return.
+  double sweep_lift{.06};          // Least TCP rise while standing the cup up at the end.
+  double sweep_clearance{.115};    // Lip above the wall top during the sweep.
+  double sweep_tilt_speed{.5}, sweep_tilt_acceleration{.25}; // pour_tilt and the lift.
   std::string validate() const;
 };
 
@@ -45,6 +57,29 @@ struct PourPlan {
 // TCP poses for a cup held upright at tcp; basket is the measured outer bottom center with
 // x along its long side (wrist_basket_init).
 std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
+    const geometry_msgs::msg::Pose & basket,
+    double cup_height,
+    const PourConfig & config,
+    std::string & reason);
+
+struct PourSweepPlan {
+  geometry_msgs::msg::Pose above, lowered, tilted; // Start TCP: raised, upright, at the start angle.
+  geometry_msgs::msg::Pose high; // At sweep_high_angle_deg, lip straight above the start target by raise.
+  std::vector<double> end_angles;                  // angle_deg, then fallback_angles_deg.
+  std::vector<geometry_msgs::msg::Pose> ends;      // End TCP at each end angle.
+  std::vector<geometry_msgs::msg::Pose> sweep_mids; // TCP at the middle lip target for each end angle.
+  std::vector<geometry_msgs::msg::Pose> lifts;     // End TCP raised by max(lift, raise), upright.
+  std::vector<geometry_msgs::msg::Pose> lift_mids; // Halfway up, half untilted (shorter IK hops).
+  std::vector<geometry_msgs::msg::Pose> uprights;  // End TCP position, upright hand.
+  std::vector<double> end_raises;                  // Upright cup bottom raise at each end TCP.
+  geometry_msgs::msg::Point start_lip, mid_lip, end_lip;
+  geometry_msgs::msg::Vector3 lip_in_tcp;          // Lip in the TCP frame (any tilt).
+  double raise{0};                                 // At the start TCP.
+  bool start_clamped{false}, end_clamped{false};
+};
+
+// Sweep-mode poses from the same inputs as plan_pour; design_angle_deg is not used.
+std::optional<PourSweepPlan> plan_pour_sweep(const geometry_msgs::msg::Pose & tcp,
     const geometry_msgs::msg::Pose & basket,
     double cup_height,
     const PourConfig & config,

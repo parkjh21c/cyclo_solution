@@ -18,7 +18,7 @@ handover_demo:
         look_middle: [PICK_CUP/PICK_TO_HANDOVER] # The blended lift heads into the handover.
     # /pour_cup: targets from the latest /demo/basket_pose (wrist_basket_init), right-hand hold.
     pour:
-      angle_deg: 130.0        # Tilt commanded (cup mouth up = 0).
+      angle_deg: 125.0        # Tilt commanded (cup mouth up = 0); sweep end tilt (2026-11-30, was 130).
       fallback_angles_deg: [115.0, 100.0] # Tried in order when a tilt fails to plan before moving
                               # (wrist joint 6 limit at some basket spots); 90 or more.
       design_angle_deg: 130.0 # Tilt at which the lip sits over the target.
@@ -44,15 +44,24 @@ handover_demo:
       inner_length: 0.300     # Basket inside at the rim (ffw_grasp basket_inner_top).
       inner_width: 0.220
       inner_margin: 0.03      # Lip target kept this far inside the rim for any basket yaw.
-      # Sweep pour (2026-11-30): tilt to the start angle, LIN right while tilting to angle_deg,
-      # hold, then return directly. false = the round trip above (shift, design angle, hold_duration).
+      # Sweep pour (2026-11-30): tilt high, lower to the start angle, LIN right while tilting to angle_deg,
+      # hold, lift while standing up, return. false = the round trip above (shift, design angle, hold_duration).
       sweep_enabled: true
-      sweep_start_angle_deg: 100.0 # Tilt at the start lip target; angle_deg/fallbacks are end tilts.
-      sweep_start_shift: 0.0  # Start lip target from the basket center along direction_deg.
+      sweep_start_angle_deg: 95.0 # Tilt at the start lip target (was 100); angle_deg/fallbacks are end tilts.
+      sweep_high_angle_deg: 85.0 # Fast tilt up high, then lower onto the start while tilting to 95
+                              # (a joint line straight down hit the basket floor, 2026-11-30).
+      sweep_start_shift: 0.075 # Start lip target 7.5 cm left of the basket center (+y).
       sweep_end_shift: -0.12  # End lip target (negative = robot right).
-      sweep_speed: 0.3        # pour_sweep LIN velocity scale.
-      sweep_acceleration: 0.15 # pour_sweep LIN acceleration scale.
-      sweep_hold: 1.0         # Pause at the sweep end before the return.
+      sweep_speed: 0.3        # pour_lower/pour_sweep_mid/pour_sweep LIN velocity scale.
+      sweep_acceleration: 0.15 # Same steps, LIN acceleration scale.
+      sweep_hold: 1.0         # Pause at the sweep end before the lift and return.
+      sweep_lift: 0.06        # Least lift while standing the cup up at the end (a direct joint
+                              # return from the tilt drags the cup through the basket, 2026-11-30).
+      sweep_clearance: 0.03   # Lip 3 cm above the wall top (~7 cm above the floor); 0.115 felt
+                              # too high. pour_lower brings the tilted lip down to it.
+      sweep_tilt_speed: 1.0   # pour_tilt and pour_lift_mid as joint lines (dense LIN knots were
+                              # slow); pour_lift and the LIN fallbacks use tilt_speed/tilt_acceleration.
+      sweep_tilt_acceleration: 0.5
     motion_sequences:
       # From ai_worker origin/feature-demo:
       # ffw_bringup/config/ffw_sg2_rev1_follower/ffw_sg2_follower_custom_positions.yaml

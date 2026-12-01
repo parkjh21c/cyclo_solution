@@ -4,7 +4,10 @@
 #include "demo_1f/motions/pour/pour_geometry.hpp"
 
 namespace demo_1f {
-// Pour over the measured basket using an executor-owned tilt/hold/reversed-path round trip.
+std::vector<Step> pour_sweep_steps(const PourSweepPlan & plan, size_t angle_index,
+    const PourConfig & config, const std::string & arm, const std::string & frame);
+
+// Pour over the measured basket: executor round trip, or (sweep) a tilt+sweep LIN chain.
 class CupPourMotion final : public CupMotion {
 public:
   CupPourMotion(const Config & robot,
@@ -44,14 +47,27 @@ private:
     MotionSequence before, after; // Approach; optional raise and final return.
     std::vector<MotionSequence> tilts; // pour_tilt at angle_deg, then each fallback angle.
     std::vector<double> angles;
-    Step hold, untilt;
+    Step hold, untilt, back;
+    // Sweep, per end angle: joint-line tilt chain, then the slower all-LIN chain.
+    std::vector<std::vector<Step>> chains;
+    std::vector<std::string> kinds;        // Per chain: which tilt it uses, for retry notes.
+    // Per chain: hold, PTP then LIN lift, return; two LIN steps if the PTP is rejected before motion.
+    std::vector<MotionSequence> afters, safe_afters;
     geometry_msgs::msg::PoseStamped basket; // Basket value the targets were built from.
+    std::string targets;                    // Sweep lip targets for the start log.
   };
 
   void reset() override;
   std::optional<Parts> build(const std::string & arm, std::string & reason) const;
+  bool build_sweep(const std::string & arm, const geometry_msgs::msg::Pose & tcp,
+      const Step & back, Parts & parts, std::string & reason) const;
   bool run(const MotionSequence & part);
   bool run_round_trip();
+  bool run_chain(const std::vector<Step> & steps);
+  void tick_chain();
+  void chain_failed(const ExecutionResult & outcome);
+  void finish_sweep();
+  void remember_joints();
   bool arm_unmoved() const;
   void finish_cancelled();
   void tick_pour();
@@ -59,9 +75,9 @@ private:
   const PourConfig & pour_;
   SequenceMotion sequence_;
   Parts parts_;
-  enum class Stage { Idle, Before, Tilt, After } stage_{Stage::Idle};
+  enum class Stage { Idle, Before, Tilt, Chain, After, Rescue } stage_{Stage::Idle};
   size_t tilt_{0};
-  std::vector<double> tilt_start_joints_;
+  std::vector<double> guard_joints_; // Arm joints before the motion arm_unmoved() guards.
   std::string retries_;
   std::optional<TimePoint> accepted_at_, started_;
   std::optional<double> total_seconds_;

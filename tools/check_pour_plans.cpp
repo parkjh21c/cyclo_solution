@@ -1,5 +1,5 @@
 #include "demo_1f/motions/common/cup_config.hpp"
-#include "demo_1f/motions/pour/pour_geometry.hpp"
+#include "demo_1f/motions/pour/cup_pour_motion.hpp"
 #include "demo_1f/runtime/config.hpp"
 #include "demo_1f/runtime/execution/round_trip_path.hpp"
 #include "demo_1f/runtime/execution/trajectory_smoother.hpp"
@@ -24,6 +24,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <utility>
 
 namespace {
 using namespace std::chrono_literals;
@@ -114,22 +115,11 @@ Move::Goal planning_goal(const Config & config, const moveit_msgs::msg::Planning
   return goal;
 }
 
-bool plan(const rclcpp::Node::SharedPtr & node,
+// Sends one plan-only goal; on success the state moves to the planned end.
+bool send(const rclcpp::Node::SharedPtr & node,
     const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
-    const moveit_msgs::msg::PlanningScene & scene, moveit::core::RobotState & state,
-    const geometry_msgs::msg::Pose & target, const std::string & label,
-    const std::string & planner, double speed, double acceleration) {
-  moveit_msgs::msg::RobotState start;
-  moveit::core::robotStateToRobotStateMsg(state, start);
-  const auto goal = planning_goal(config, scene, start, target, planner, speed, acceleration);
-  std::cout << label << " request=" << goal.request.pipeline_id << '/' << planner
-            << " plan_only=true speed=" << speed << " acceleration=" << acceleration
-            << " planning_time=" << config.planning_time
-            << " position_tolerance=" << config.pose_position_tolerance
-            << " orientation_tolerance=" << config.pose_orientation_tolerance << '\n';
-  std::cout << label << " target=" << target.position.x << ',' << target.position.y << ','
-            << target.position.z << ',' << target.orientation.x << ',' << target.orientation.y << ','
-            << target.orientation.z << ',' << target.orientation.w << '\n';
+    moveit::core::RobotState & state, const Move::Goal & goal, const std::string & label,
+    moveit_msgs::msg::RobotTrajectory * trajectory = nullptr) {
   auto accepted = client->async_send_goal(goal);
   wait(node, accepted, 10);
   const auto handle = accepted.get();
@@ -172,10 +162,156 @@ bool plan(const rclcpp::Node::SharedPtr & node,
   state.zeroVelocities();
   state.zeroAccelerations();
   state.update();
+  if (trajectory) *trajectory = result.planned_trajectory;
   return true;
 }
 
-int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> & remaining) {
+bool plan(const rclcpp::Node::SharedPtr & node,
+    const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
+    const moveit_msgs::msg::PlanningScene & scene, moveit::core::RobotState & state,
+    const geometry_msgs::msg::Pose & target, const std::string & label,
+    const std::string & planner, double speed, double acceleration,
+    moveit_msgs::msg::RobotTrajectory * trajectory = nullptr) {
+  moveit_msgs::msg::RobotState start;
+  moveit::core::robotStateToRobotStateMsg(state, start);
+  const auto goal = planning_goal(config, scene, start, target, planner, speed, acceleration);
+  std::cout << label << " request=" << goal.request.pipeline_id << '/' << planner
+            << " plan_only=true speed=" << speed << " acceleration=" << acceleration
+            << " planning_time=" << config.planning_time
+            << " position_tolerance=" << config.pose_position_tolerance
+            << " orientation_tolerance=" << config.pose_orientation_tolerance << '\n';
+  std::cout << label << " target=" << target.position.x << ',' << target.position.y << ','
+            << target.position.z << ',' << target.orientation.x << ',' << target.orientation.y << ','
+            << target.orientation.z << ',' << target.orientation.w << '\n';
+  return send(node, client, config, state, goal, label, trajectory);
+}
+
+// Joint PTP like the pour_return step (planning_tolerance 0.0005 rad).
+bool plan_joints(const rclcpp::Node::SharedPtr & node,
+    const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
+    const moveit_msgs::msg::PlanningScene & scene, moveit::core::RobotState & state,
+    const std::vector<double> & target, const std::string & label, double speed) {
+  moveit_msgs::msg::RobotState start;
+  moveit::core::robotStateToRobotStateMsg(state, start);
+  geometry_msgs::msg::Pose unused;
+  unused.orientation.w = 1;
+  auto goal = planning_goal(config, scene, start, unused, "PTP", speed, speed);
+  auto & constraints = goal.request.goal_constraints.front();
+  constraints.position_constraints.clear();
+  constraints.orientation_constraints.clear();
+  const auto & joints = config.arms.at("right").joints;
+  std::cout << label << " request=" << goal.request.pipeline_id << "/PTP plan_only=true speed="
+            << speed << " target=";
+  for (size_t i = 0; i < joints.size(); ++i) {
+    moveit_msgs::msg::JointConstraint joint;
+    joint.joint_name = joints[i];
+    joint.position = target.at(i);
+    joint.tolerance_above = joint.tolerance_below = .0005;
+    joint.weight = 1;
+    constraints.joint_constraints.push_back(joint);
+    std::cout << (i ? "," : "") << target[i];
+  }
+  std::cout << '\n';
+  return send(node, client, config, state, goal, label);
+}
+
+// Sweep mode: tilt high + lower + sweep per end angle, then the two-part lift and the return.
+int check_sweep(const rclcpp::Node::SharedPtr & node,
+    const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
+    const demo_1f::PourConfig & pour, const moveit_msgs::msg::PlanningScene & message,
+    const moveit::core::RobotModelConstPtr & model, moveit::core::RobotState state,
+    const std::vector<double> & home, const demo_1f::PourSweepPlan & geometry,
+    std::set<int, std::greater<int>> & remaining) {
+  // The upright cup stays raised above the walls; the tilt chain brings the lip down.
+  if (!plan(node, client, config, message, state, geometry.above, "pour_above", "PTP",
+          pour.ptp_speed, pour.ptp_speed)) {
+    throw std::runtime_error("Approach planning failed; no valid pre-tilt start state");
+  }
+  for (const auto & name : model->getVariableNames()) {
+    std::cout << "pre_tilt_joint " << name << '=' << state.getVariablePosition(name) << '\n';
+  }
+  bool success = true;
+  for (size_t i = 0; i < geometry.ends.size(); ++i) {
+    auto candidate = state; // Every end angle starts from the same frozen pre-tilt state.
+    const auto angle = geometry.end_angles[i];
+    const auto tag = " end_angle=" + std::to_string(static_cast<int>(angle));
+    remaining.erase(static_cast<int>(angle));
+    const auto turn = pour.sweep_tilt_speed, turn_acc = pour.sweep_tilt_acceleration;
+    const auto sweep = demo_1f::pour_sweep_steps(geometry, i, pour, "right", config.planning_frame);
+    const auto check_chain = [&](bool high_tilt) {
+      candidate = state;
+      std::vector<demo_1f::Step> steps;
+      std::vector<moveit_msgs::msg::RobotTrajectory> segments;
+      const auto append = [&](const demo_1f::Step & step, const geometry_msgs::msg::Pose & target) {
+        moveit_msgs::msg::RobotTrajectory segment;
+        if (!plan(node, client, config, message, candidate, target, step.name + tag,
+                step.type == "pose" ? "PTP" : "LIN", step.velocity_scale,
+                step.acceleration_scale, &segment)) return false;
+        steps.push_back(step);
+        segments.push_back(std::move(segment));
+        return true;
+      };
+      demo_1f::Step tilt;
+      tilt.name = "pour_tilt";
+      tilt.arm = "right";
+      tilt.type = high_tilt ? "pose" : "linear";
+      tilt.velocity_scale = turn;
+      tilt.acceleration_scale = turn_acc;
+      tilt.endpoints_only = high_tilt;
+      if (!append(tilt, high_tilt ? geometry.high : geometry.tilted)) return false;
+      if (high_tilt) {
+        auto lower = tilt;
+        lower.name = "pour_lower";
+        lower.type = "linear";
+        lower.velocity_scale = pour.sweep_speed;
+        lower.acceleration_scale = pour.sweep_acceleration;
+        lower.endpoints_only = false;
+        if (!append(lower, geometry.tilted)) return false;
+      }
+      if (!append(sweep.front(), geometry.sweep_mids[i]) ||
+          !append(sweep.back(), geometry.ends[i])) return false;
+      try {
+        planning_scene::PlanningScene scene(model);
+        if (!scene.setPlanningSceneMsg(message)) {
+          throw std::runtime_error("Cannot load the planning scene");
+        }
+        scene.setCurrentState(state);
+        const auto path = demo_1f::smooth_segments(segments, steps, config, model);
+        demo_1f::validate_smooth_path(path, steps, config, scene);
+        std::cout << "sweep" << tag << " smoothed_path=OK\n";
+        return true;
+      } catch (const std::exception & error) {
+        std::cout << "sweep" << tag << " smoothed_path=REJECTED reason="
+                  << std::quoted(error.what()) << '\n';
+        return false;
+      }
+    };
+    const bool chain = check_chain(true) || check_chain(false);
+    if (!chain) {
+      std::cout << "sweep" << tag << " result=CHAIN_FAILED\n";
+      success = false;
+      continue;
+    }
+    // Match the two-part lift and the pre-motion fallback for its first step.
+    auto lifted = candidate;
+    const bool mid = plan(node, client, config, message, lifted, geometry.lift_mids[i],
+        "pour_lift_mid" + tag, "PTP", turn, turn_acc) ||
+        plan(node, client, config, message, lifted, geometry.lift_mids[i],
+            "pour_lift_mid_lin" + tag, "LIN", pour.tilt_speed, pour.tilt_acceleration);
+    const bool up = mid &&
+        plan(node, client, config, message, lifted, geometry.lifts[i], "pour_lift" + tag, "LIN",
+            pour.tilt_speed, pour.tilt_acceleration);
+    const bool back = up && plan_joints(node, client, config, message, lifted, home,
+        "pour_return" + tag, pour.ptp_speed);
+    std::cout << "sweep" << tag << " result="
+              << (back ? "OK" : up ? "RETURN_FAILED" : "LIFT_FAILED") << '\n';
+    success = back && success;
+  }
+  return success ? 0 : 1;
+}
+
+int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> & remaining,
+    std::string & kind) {
   const auto remote = node->declare_parameter<std::string>("config_node", "/handover_demo");
   const auto cup_id = node->declare_parameter<std::string>("attached_cup_id", "demo_place_cup");
   auto parameters = std::make_shared<rclcpp::SyncParametersClient>(node, remote);
@@ -196,7 +332,11 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
     if (!snapshot.count(name)) throw std::runtime_error("Live configuration lacks " + name);
   }
   const auto & frame = config.planning_frame;
-  if (pour.angle_deg != 130 || pour.fallback_angles_deg != std::vector<double>{115, 100}) {
+  if (pour.sweep_enabled) { // Sweep: check the live end angles, whatever they are.
+    remaining = {static_cast<int>(pour.angle_deg)};
+    for (const double a : pour.fallback_angles_deg) remaining.insert(static_cast<int>(a));
+  } else if (pour.angle_deg != 130 ||
+             pour.fallback_angles_deg != std::vector<double>{115, 100}) {
     throw std::runtime_error("Live pour angles differ from 130/115/100; refusing to override production settings");
   }
   geometry_msgs::msg::PoseStamped::ConstSharedPtr observed_basket;
@@ -247,25 +387,29 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
                   std::numeric_limits<double>::quiet_NaN(), std::chrono::steady_clock::now()};
         }
       });
-  const auto deadline = std::chrono::steady_clock::now() + 10s;
-  std::string missing;
-  do {
-    rclcpp::spin_some(node);
-    missing.clear();
-    for (const auto & name : model->getVariableNames()) {
-      if (model->getJointOfVariable(name)->getMimic()) continue;
-      const auto found = feedback.find(name);
-      if (found == feedback.end() || !std::isfinite(found->second.position) ||
-          std::chrono::duration<double>(std::chrono::steady_clock::now() -
-              found->second.received).count() > config.state_max_age) {
-        missing = name;
-        break;
+  // Spin until every joint has a fresh sample (also after the slow scene fetch).
+  const auto wait_fresh = [&]() {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    std::string missing;
+    do {
+      rclcpp::spin_some(node);
+      missing.clear();
+      for (const auto & name : model->getVariableNames()) {
+        if (model->getJointOfVariable(name)->getMimic()) continue;
+        const auto found = feedback.find(name);
+        if (found == feedback.end() || !std::isfinite(found->second.position) ||
+            std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                found->second.received).count() > config.state_max_age) {
+          missing = name;
+          break;
+        }
       }
-    }
-    if (missing.empty()) break;
-    std::this_thread::sleep_for(10ms);
-  } while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline);
-  if (!missing.empty()) throw std::runtime_error("Missing fresh joint feedback: " + missing);
+      if (missing.empty()) break;
+      std::this_thread::sleep_for(10ms);
+    } while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline);
+    if (!missing.empty()) throw std::runtime_error("Missing fresh joint feedback: " + missing);
+  };
+  wait_fresh();
   auto scene_client = node->create_client<moveit_msgs::srv::GetPlanningScene>("/get_planning_scene");
   if (!scene_client->wait_for_service(10s)) throw std::runtime_error("Planning scene unavailable");
   auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
@@ -291,6 +435,7 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
     }
   }
   auto state = scene.getCurrentState();
+  wait_fresh();
   for (const auto & name : model->getVariableNames()) {
     if (model->getJointOfVariable(name)->getMimic()) continue;
     const auto & sample = feedback.at(name);
@@ -331,6 +476,43 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
   }
   const auto & basket = observed_basket->pose;
   std::string reason;
+  if (pour.sweep_enabled) {
+    kind = "sweep end_angle=";
+    const auto sweep = demo_1f::plan_pour_sweep(tcp, basket, approach.cup_height, pour, reason);
+    if (!sweep) throw std::runtime_error(reason);
+    std::cout << std::setprecision(17) << "basket frame=" << frame << " x=" << bp.x << " y=" << bp.y
+              << " z=" << bp.z << " yaw_deg=" << observed_yaw * 180 / M_PI
+              << " sweep_start_angle_deg=" << pour.sweep_start_angle_deg
+              << " start_shift=" << pour.sweep_start_shift << " end_shift=" << pour.sweep_end_shift
+              << " sweep_clearance=" << pour.sweep_clearance
+              << " config_node=" << remote << " cup=" << cup_id << '\n';
+    std::cout << "start_lip=" << sweep->start_lip.x << ',' << sweep->start_lip.y << ','
+              << sweep->start_lip.z << " start_clamped=" << sweep->start_clamped
+              << " end_lip=" << sweep->end_lip.x << ',' << sweep->end_lip.y << ','
+              << sweep->end_lip.z << " end_clamped=" << sweep->end_clamped
+              << " raise=" << sweep->raise << '\n';
+    for (size_t i = 0; i < sweep->end_angles.size(); ++i) {
+      std::cout << "end_angle=" << sweep->end_angles[i] << " end_raise=" << sweep->end_raises[i]
+                << '\n';
+    }
+    for (const auto & object : message.world.collision_objects) {
+      std::cout << "scene_object " << std::quoted(object.id) << " frame=" << object.header.frame_id
+                << " xyz=" << object.pose.position.x << ',' << object.pose.position.y << ','
+                << object.pose.position.z << '\n';
+    }
+    for (const auto & name : model->getVariableNames()) {
+      std::cout << "initial_joint " << name << '=' << state.getVariablePosition(name) << '\n';
+    }
+    std::vector<double> home; // pour_return target: the transfer hold joints.
+    for (const auto & name : config.arms.at("right").joints) {
+      home.push_back(state.getVariablePosition(name));
+    }
+    state.zeroVelocities();
+    state.zeroAccelerations();
+    auto client = rclcpp_action::create_client<Move>(node, config.move_group_action);
+    if (!client->wait_for_action_server(10s)) throw std::runtime_error("MoveGroup unavailable");
+    return check_sweep(node, client, config, pour, message, model, state, home, *sweep, remaining);
+  }
   const auto geometry = demo_1f::plan_pour(tcp, basket, approach.cup_height, pour, reason);
   if (!geometry) throw std::runtime_error(reason);
   std::cout << std::setprecision(17) << "basket frame=" << frame << " x=" << bp.x << " y=" << bp.y
@@ -381,14 +563,15 @@ int main(int argc, char ** argv) {
   rclcpp::init(argc, argv);
   int status = 2;
   std::set<int, std::greater<int>> remaining = {130, 115, 100};
+  std::string kind = "pour_tilt angle=";
   try {
     auto node = std::make_shared<rclcpp::Node>("check_pour_plans");
-    status = run(node, remaining);
+    status = run(node, remaining, kind);
   } catch (const std::exception & error) {
     std::cerr << "CHECK_INCOMPLETE: " << error.what()
               << "; any angle without a result was NOT_REQUESTED or INCOMPLETE, not an IK failure\n";
     for (const int angle : remaining) {
-      std::cerr << "pour_tilt angle=" << angle << " code=UNAVAILABLE status=INCOMPLETE reason="
+      std::cerr << kind << angle << " code=UNAVAILABLE status=INCOMPLETE reason="
                 << std::quoted(error.what()) << '\n';
     }
   }

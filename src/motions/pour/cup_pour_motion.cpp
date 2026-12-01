@@ -1,7 +1,9 @@
 #include "demo_1f/motions/pour/cup_pour_motion.hpp"
 #include "demo_1f/runtime/config.hpp"
 #include <cmath>
+#include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace demo_1f {
 CupPourMotion::CupPourMotion(const Config & robot,
@@ -16,7 +18,7 @@ CupPourMotion::CupPourMotion(const Config & robot,
 void CupPourMotion::reset() {
   stage_ = Stage::Idle;
   tilt_ = 0;
-  tilt_start_joints_.clear();
+  guard_joints_.clear();
   retries_.clear();
   started_.reset();
   total_seconds_.reset();
@@ -58,6 +60,18 @@ MotionSequence part(const std::string & arm, std::vector<Step> steps) {
 }
 } // namespace
 
+std::vector<Step> pour_sweep_steps(const PourSweepPlan & plan, size_t angle_index,
+    const PourConfig & config, const std::string & arm, const std::string & frame) {
+  auto mid = lin("pour_sweep_mid", arm, frame, plan.sweep_mids.at(angle_index),
+      config.sweep_speed, "linear", config.sweep_acceleration);
+  auto end = lin("pour_sweep", arm, frame, plan.ends.at(angle_index),
+      config.sweep_speed, "linear", config.sweep_acceleration);
+  constexpr double lip_tolerance = .005;
+  mid.point_path = CartesianPointPath{plan.lip_in_tcp, plan.start_lip, plan.mid_lip, lip_tolerance};
+  end.point_path = CartesianPointPath{plan.lip_in_tcp, plan.mid_lip, plan.end_lip, lip_tolerance};
+  return {mid, end};
+}
+
 std::optional<CupPourMotion::Parts> CupPourMotion::build(
     const std::string & arm, std::string & reason) const {
   const auto basket = context_.basket();
@@ -84,8 +98,6 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
       return std::nullopt;
     }
   }
-  const auto plan = plan_pour(tcp->pose, basket->pose, config_.cup_height, pour_, reason);
-  if (!plan) return std::nullopt;
   std::vector<double> start_joints;
   const auto snapshot = context_.snapshot();
   for (const auto & name : robot_.arms.at(arm).joints) {
@@ -96,9 +108,24 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
     }
     start_joints.push_back(joint->second.position);
   }
-  const auto & frame = robot_.planning_frame;
+  Step back;
+  back.name = "pour_return";
+  back.type = "joint";
+  back.arm = arm;
+  back.target = start_joints;
+  back.velocity_scale = back.acceleration_scale = pour_.ptp_speed;
+  back.tolerance = M_PI / 180;
+  back.planning_tolerance = .0005;
+  back.timeout = 60;
   Parts parts;
   parts.basket = *basket;
+  if (pour_.sweep_enabled) {
+    if (!build_sweep(arm, tcp->pose, back, parts, reason)) return std::nullopt;
+    return parts;
+  }
+  const auto plan = plan_pour(tcp->pose, basket->pose, config_.cup_height, pour_, reason);
+  if (!plan) return std::nullopt;
+  const auto & frame = robot_.planning_frame;
   std::vector<Step> before = {lin("pour_above", arm, frame, plan->above, pour_.ptp_speed, "pose")};
   if (plan->raise > 0) {
     before.push_back(lin("pour_lower", arm, frame, plan->lowered, pour_.lin_speed));
@@ -126,15 +153,6 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   if (plan->raise > 0) {
     after.push_back(lin("pour_raise", arm, frame, plan->above, pour_.lin_speed));
   }
-  Step back;
-  back.name = "pour_return";
-  back.type = "joint";
-  back.arm = arm;
-  back.target = start_joints;
-  back.velocity_scale = back.acceleration_scale = pour_.ptp_speed;
-  back.tolerance = M_PI / 180;
-  back.planning_tolerance = .0005;
-  back.timeout = 60;
   after.push_back(back);
   parts.after = part(arm, after);
   for (const auto * sequence : {&parts.before, &parts.after}) {
@@ -149,6 +167,74 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
     if (!reason.empty()) return std::nullopt;
   }
   return parts;
+}
+
+bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::msg::Pose & tcp,
+    const Step & back, Parts & parts, std::string & reason) const {
+  const auto plan = plan_pour_sweep(tcp, parts.basket.pose, config_.cup_height, pour_, reason);
+  if (!plan) return false;
+  const auto & frame = robot_.planning_frame;
+  // The upright cup stays above the walls; pour_tilt lowers the lip while it tilts.
+  parts.before = part(arm, {lin("pour_above", arm, frame, plan->above, pour_.ptp_speed, "pose")});
+  const double turn = pour_.sweep_tilt_speed, turn_acc = pour_.sweep_tilt_acceleration;
+  // Turns are PTP (IK at the goal, a joint line): fast LIN turns broke Pilz joint limits.
+  const auto turning = [&](const std::string & name, const geometry_msgs::msg::Pose & pose) {
+    return lin(name, arm, frame, pose, turn, "pose", turn_acc);
+  };
+  // Fast: tilt up high below the spill angle, lower the lip straight onto the start target.
+  // A joint line straight down to the start dragged the cup through the basket floor.
+  auto high_tilt = turning("pour_tilt", plan->high);
+  high_tilt.endpoints_only = true;
+  const auto lower = lin("pour_lower", arm, frame, plan->tilted, pour_.sweep_speed, "linear",
+      pour_.sweep_acceleration);
+  // Safe: one LIN from the upright cup down to the start (slow, robot-tested 2026-11-30).
+  const auto lin_tilt = lin("pour_tilt", arm, frame, plan->tilted, turn, "linear", turn_acc);
+  Step hold;
+  hold.name = "pour_hold";
+  hold.type = "wait";
+  hold.arm = arm;
+  hold.duration = pour_.sweep_hold;
+  hold.timeout = pour_.sweep_hold + 5;
+  parts.hold = hold;
+  parts.back = back;
+  for (size_t i = 0; i < plan->end_angles.size(); ++i) {
+    const auto sweep = pour_sweep_steps(*plan, i, pour_, arm, frame);
+    // Finish with a straight TCP rise while bringing the cup upright.
+    const auto lift = lin("pour_lift", arm, frame, plan->lifts[i], pour_.tilt_speed, "linear",
+        pour_.tilt_acceleration);
+    const auto after = part(arm, {hold, turning("pour_lift_mid", plan->lift_mids[i]), lift, back});
+    const auto safe_after = part(arm,
+        {lin("pour_lift_mid", arm, frame, plan->lift_mids[i], pour_.tilt_speed, "linear",
+             pour_.tilt_acceleration),
+            lift, back});
+    std::vector<std::pair<std::vector<Step>, std::string>> chains = {
+        {{high_tilt, lower}, "joint-line tilt"}, {{lin_tilt}, "LIN tilt"}};
+    for (auto & [chain, kind] : chains) {
+      chain.insert(chain.end(), sweep.begin(), sweep.end());
+      parts.angles.push_back(plan->end_angles[i]);
+      parts.chains.push_back(std::move(chain));
+      parts.kinds.push_back(kind);
+      parts.afters.push_back(after);
+      parts.safe_afters.push_back(safe_after);
+    }
+  }
+  reason = validate_motion_sequence(parts.before, robot_);
+  if (!reason.empty()) return false;
+  for (size_t i = 0; i < parts.chains.size(); ++i) {
+    for (const auto & sequence : {part(arm, parts.chains[i]), parts.afters[i],
+             parts.safe_afters[i]}) {
+      reason = validate_motion_sequence(sequence, robot_);
+      if (!reason.empty()) return false;
+    }
+  }
+  std::ostringstream targets;
+  targets << std::fixed << std::setprecision(3) << "sweep lip " << plan->start_lip.x << ' '
+          << plan->start_lip.y << ' ' << plan->start_lip.z << " (clamped=" << plan->start_clamped
+          << ") -> " << plan->end_lip.x << ' ' << plan->end_lip.y << ' ' << plan->end_lip.z
+          << " (clamped=" << plan->end_clamped << "), " << pour_.sweep_start_angle_deg << " -> "
+          << pour_.angle_deg << " deg, raise " << plan->raise;
+  parts.targets = targets.str();
+  return true;
 }
 
 bool CupPourMotion::is_ready_to_start(const std::string & arm,
@@ -196,6 +282,9 @@ bool CupPourMotion::start(const std::string & arm,
       b.pose.position.x, b.pose.position.y, b.pose.position.z, yaw * 180 / M_PI,
       (context_.now() - rclcpp::Time(b.header.stamp)).seconds(),
       execute ? "true" : "false");
+  if (!parts_.targets.empty()) {
+    RCLCPP_INFO(rclcpp::get_logger("handover_demo"), "cup pour: %s", parts_.targets.c_str());
+  }
   return true;
 }
 
@@ -221,16 +310,104 @@ bool CupPourMotion::run(const MotionSequence & sequence) {
 bool CupPourMotion::arm_unmoved() const {
   const auto snapshot = context_.snapshot();
   const auto & names = robot_.arms.at(arm_).joints;
-  if (tilt_start_joints_.size() != names.size()) return false;
+  if (guard_joints_.size() != names.size()) return false;
   for (size_t i = 0; i < names.size(); ++i) {
     const auto joint = snapshot.joints.find(names[i]);
     if (joint == snapshot.joints.end() ||
-        std::abs(joint->second.position - tilt_start_joints_[i]) >
+        std::abs(joint->second.position - guard_joints_[i]) >
             robot_.continuous_start_tolerance) {
       return false;
     }
   }
   return true;
+}
+
+void CupPourMotion::remember_joints() {
+  guard_joints_.clear();
+  const auto snapshot = context_.snapshot();
+  for (const auto & name : robot_.arms.at(arm_).joints) {
+    const auto joint = snapshot.joints.find(name);
+    if (joint != snapshot.joints.end()) guard_joints_.push_back(joint->second.position);
+  }
+}
+
+bool CupPourMotion::run_chain(const std::vector<Step> & steps) {
+  phase(steps.front().name);
+  std::string reason;
+  if (!context_.ready(reason) || !executor_.ready(part(arm_, steps), reason)) {
+    fail("NOT_READY", retries_ + reason);
+    return false;
+  }
+  if (executor_.start_sequence(steps)) return true;
+  const auto outcome = executor_.result();
+  fail(outcome.code.empty() ? "COMMAND_REJECTED" : outcome.code, retries_ + outcome.detail);
+  return false;
+}
+
+void CupPourMotion::tick_chain() {
+  executor_.tick(); // Advances preparation, execution and timeouts; nothing else ticks it here.
+  const auto outcome = executor_.result();
+  if (!outcome.last_completed_step.empty()) {
+    result_.last_completed_step = outcome.last_completed_step;
+  }
+  if (!outcome.phase.empty()) {
+    context_.set_phase(outcome.phase, result_.last_completed_step);
+  }
+  result_.detail = outcome.detail;
+  if (outcome.state == ExecutionState::Running || outcome.state == ExecutionState::Cancelling) {
+    return;
+  }
+  if (outcome.state == ExecutionState::StopUnconfirmed) {
+    fail(outcome.code, retries_ + outcome.detail);
+    return;
+  }
+  const bool cancelling = result_.state == "CANCELLING";
+  if (outcome.state == ExecutionState::Cancelled ||
+      (cancelling && outcome.state != ExecutionState::Succeeded)) {
+    finish_cancelled();
+    return;
+  }
+  if (outcome.state != ExecutionState::Succeeded) {
+    chain_failed(outcome);
+    return;
+  }
+  if (cancelling) {
+    finish_cancelled();
+    return;
+  }
+  remember_joints(); // The lift fallback needs the arm still at the sweep end.
+  stage_ = Stage::After;
+  run(parts_.afters[tilt_]);
+}
+
+// Before any motion: the LIN tilt, then smaller end angles.
+void CupPourMotion::chain_failed(const ExecutionResult & outcome) {
+  std::string reason;
+  const bool before_motion =
+      outcome.state == ExecutionState::Failed && context_.ready(reason) && arm_unmoved();
+  if (before_motion && stage_ == Stage::Chain && tilt_ + 1 < parts_.chains.size()) {
+    std::ostringstream note;
+    note << parts_.angles[tilt_] << " deg sweep (" << parts_.kinds[tilt_]
+         << ") failed before moving (" << outcome.detail << "); ";
+    retries_ += note.str();
+    ++tilt_;
+    run_chain(parts_.chains[tilt_]);
+    return;
+  }
+  fail(outcome.code.empty() ? "EXECUTION_FAILED" : outcome.code, retries_ + outcome.detail);
+}
+
+void CupPourMotion::finish_sweep() {
+  std::ostringstream detail;
+  detail << arm_ << " hand poured sweeping " << pour_.sweep_start_angle_deg << " -> "
+         << parts_.angles[tilt_] << " deg (" << parts_.kinds[tilt_]
+         << ") and returned holding the cup; not sensor-verified";
+  if (!retries_.empty()) detail << "; " << retries_;
+  at_observation_pose_ = true;
+  result_.state = "SUCCEEDED";
+  result_.sequence_completed = true;
+  result_.detail = detail.str();
+  phase("CUP_POUR_COMPLETE");
 }
 
 bool CupPourMotion::run_round_trip() {
@@ -254,7 +431,7 @@ void CupPourMotion::cancel() {
     return;
   }
   result_.state = "CANCELLING";
-  if (stage_ == Stage::Tilt) {
+  if (stage_ == Stage::Tilt || stage_ == Stage::Chain) {
     executor_.cancel();
   } else if (sequence_.running()) {
     sequence_.cancel();
@@ -275,8 +452,10 @@ void CupPourMotion::tick_pour() {
     return;
   }
   if (!execute_) {
-    // Preview: report the tilt pose as the target; nothing moves.
-    const auto & target = parts_.tilts.front().steps.front().target;
+    // Preview: report the tilt (sweep: end) pose as the target; nothing moves.
+    const bool sweep = !parts_.chains.empty();
+    const auto & target =
+        sweep ? parts_.chains.front().back().target : parts_.tilts.front().steps.front().target;
     approach_target_.header.frame_id = robot_.planning_frame;
     approach_target_.pose.position.x = target[0];
     approach_target_.pose.position.y = target[1];
@@ -287,12 +466,18 @@ void CupPourMotion::tick_pour() {
     approach_target_.pose.orientation.w = target[6];
     result_.state = "SUCCEEDED";
     result_.sequence_completed = true;
-    result_.detail = "Cup pour preview from the measured basket; nothing moved; "
-                     "target_pose is the tilted TCP pose";
+    result_.detail = sweep ? "Cup pour preview from the measured basket; nothing moved; "
+                             "target_pose is the sweep end TCP pose"
+                           : "Cup pour preview from the measured basket; nothing moved; "
+                             "target_pose is the tilted TCP pose";
     return;
   }
   if (stage_ == Stage::Idle) {
     if (run(parts_.before)) stage_ = Stage::Before;
+    return;
+  }
+  if (stage_ == Stage::Chain) {
+    tick_chain();
     return;
   }
   if (stage_ == Stage::Tilt) {
@@ -357,7 +542,22 @@ void CupPourMotion::tick_pour() {
     return;
   }
   if (outcome.state != "SUCCEEDED") {
-    fail(outcome.code.empty() ? "EXECUTION_FAILED" : outcome.code, retries_ + outcome.detail);
+    std::string reason;
+    const bool at_lift_start = stage_ == Stage::After && !parts_.afters.empty() &&
+        outcome.last_completed_step == parts_.hold.name;
+    // Retry the first lift with LIN only while still at the sweep end.
+    if (at_lift_start && outcome.state == "FAILED" &&
+        result_.state != "CANCELLING" && context_.ready(reason) && arm_unmoved()) {
+      retries_ += "pour_lift_mid (PTP) failed before moving (" + outcome.detail + "); ";
+      stage_ = Stage::Rescue;
+      run(parts_.safe_afters[tilt_]);
+      return;
+    }
+    const bool lift_incomplete = at_lift_start ||
+        (stage_ == Stage::Rescue && outcome.last_completed_step.empty()) ||
+        (!parts_.afters.empty() && outcome.last_completed_step == "pour_lift_mid");
+    fail(outcome.code.empty() ? "EXECUTION_FAILED" : outcome.code, retries_ + outcome.detail +
+        (lift_incomplete ? "; the cup may still be tilted over the basket" : ""));
     return;
   }
   if (result_.state == "CANCELLING") {
@@ -365,14 +565,18 @@ void CupPourMotion::tick_pour() {
     return;
   }
   if (stage_ == Stage::Before) {
-    tilt_start_joints_.clear();
-    const auto snapshot = context_.snapshot();
-    for (const auto & name : robot_.arms.at(arm_).joints) {
-      const auto joint = snapshot.joints.find(name);
-      if (joint != snapshot.joints.end()) tilt_start_joints_.push_back(joint->second.position);
+    remember_joints();
+    if (!parts_.chains.empty()) {
+      stage_ = Stage::Chain;
+      run_chain(parts_.chains[tilt_]);
+      return;
     }
     stage_ = Stage::Tilt;
     run_round_trip();
+    return;
+  }
+  if (!parts_.chains.empty()) {
+    finish_sweep();
     return;
   }
   std::ostringstream detail;

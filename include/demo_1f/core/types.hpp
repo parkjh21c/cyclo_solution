@@ -1,7 +1,9 @@
 #pragma once
 
 #include <chrono>
+#include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/vector3.hpp>
 #include <map>
 #include <optional>
 #include <string>
@@ -50,6 +52,17 @@ struct ArmConfig {
   std::string trajectory_topic;
   std::string gripper_joint;
   std::vector<std::string> joints;
+};
+
+struct CartesianPointPath {
+  geometry_msgs::msg::Vector3 offset; // Point fixed in the TCP frame.
+  geometry_msgs::msg::Point start, end; // Expected line in the planning frame.
+  double tolerance;
+
+  bool operator==(const CartesianPointPath & other) const {
+    return offset == other.offset && start == other.start && end == other.end &&
+           tolerance == other.tolerance;
+  }
 };
 
 struct Step {
@@ -108,6 +121,7 @@ struct Step {
   bool exit_along_line{false}; // endpoints_only step: leave its end knot along its own direction (no stop).
   double tcp_line_tolerance{0}; // >0: smoothed TCP stays this close to the start-goal line.
   double tcp_drop_tolerance{0}; // >0: smoothed TCP never this far below the lower segment end.
+  std::optional<CartesianPointPath> point_path; // Check a point attached to the TCP after smoothing.
 };
 
 struct MotionSequence {

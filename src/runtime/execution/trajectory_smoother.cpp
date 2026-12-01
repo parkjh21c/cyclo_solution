@@ -117,6 +117,12 @@ struct TcpLine {
   double off{0}, drop{0}; // Largest seen over the whole segment.
 };
 
+struct PointLine {
+  TcpLine line;
+  Eigen::Vector3d offset, direction;
+  double farthest{0}, reverse{0};
+};
+
 std::string millimeters(double meters) {
   char text[32];
   std::snprintf(text, sizeof(text), "%.1f", meters * 1000);
@@ -464,15 +470,38 @@ void validate_smooth_path(const SmoothPath & path,
   }
   // TCP line per checked step: from the point before its first sample to its last sample.
   std::vector<std::optional<TcpLine>> lines(steps.size());
+  std::vector<std::optional<PointLine>> point_lines(steps.size());
   const auto & owners = path.point_steps;
   for (size_t s = 0; s < steps.size(); ++s) {
-    if (steps[s].tcp_line_tolerance <= 0 && steps[s].tcp_drop_tolerance <= 0) continue;
+    const bool check_tcp = steps[s].tcp_line_tolerance > 0 || steps[s].tcp_drop_tolerance > 0;
+    const auto & point_path = steps[s].point_path;
+    if (!check_tcp && !point_path) continue;
     const auto arm = config.arms.find(steps[s].arm);
     if (arm == config.arms.end() || !scene.getRobotModel()->hasLinkModel(arm->second.tcp)) {
       throw std::runtime_error("TCP line check needs a known arm TCP: " + steps[s].name);
     }
     const auto begin = std::find(owners.begin(), owners.end(), s);
     if (begin == owners.end()) throw std::runtime_error("No smoothed samples for " + steps[s].name);
+    if (point_path) {
+      const auto & frame = config.planning_frame;
+      if (!scene.knowsFrameTransform(frame)) {
+        throw std::runtime_error("Point path frame unavailable: " + frame);
+      }
+      const auto & transform = scene.getFrameTransform(frame);
+      const Eigen::Vector3d start =
+          transform * Eigen::Vector3d(point_path->start.x, point_path->start.y, point_path->start.z);
+      const Eigen::Vector3d end =
+          transform * Eigen::Vector3d(point_path->end.x, point_path->end.y, point_path->end.z);
+      const Eigen::Vector3d offset(point_path->offset.x, point_path->offset.y, point_path->offset.z);
+      Eigen::Vector3d direction = end - start;
+      if (!start.allFinite() || !end.allFinite() || !offset.allFinite() ||
+          !std::isfinite(point_path->tolerance) || point_path->tolerance <= 0) {
+        throw std::runtime_error("Invalid point path: " + steps[s].name);
+      }
+      if (direction.squaredNorm() > 0) direction.normalize();
+      point_lines[s] = PointLine{{arm->second.tcp, start, end}, offset, direction};
+    }
+    if (!check_tcp) continue;
     const size_t start = begin == owners.begin() ? 0 : begin - owners.begin() - 1;
     const size_t end = owners.rend() - std::find(owners.rbegin(), owners.rend(), s) - 1;
     const auto tcp_at = [&](size_t point) {
@@ -549,9 +578,18 @@ void validate_smooth_path(const SmoothPath & path,
         check = std::abs(sampled[joint] - checked[joint]) >= config.collision_check_step;
       }
       auto & line = lines[path.point_steps[i]];
-      if (check || line) state.update(); // Link transforms only where they are read.
+      auto & point_line = point_lines[path.point_steps[i]];
+      if (check || line || point_line) state.update(); // Link transforms only where they are read.
       if (line) {
         measure_tcp_line(*line, state.getGlobalLinkTransform(line->link).translation());
+      }
+      if (point_line) {
+        auto & tracked = *point_line;
+        const Eigen::Vector3d point = state.getGlobalLinkTransform(tracked.line.link) * tracked.offset;
+        measure_tcp_line(tracked.line, point);
+        const double progress = (point - tracked.line.start).dot(tracked.direction);
+        tracked.farthest = std::max(tracked.farthest, progress);
+        tracked.reverse = std::max(tracked.reverse, tracked.farthest - progress);
       }
       if (check) {
         checked = sampled;
@@ -611,6 +649,14 @@ void validate_smooth_path(const SmoothPath & path,
     }
   }
   for (size_t s = 0; s < steps.size(); ++s) {
+    if (const auto & tracked = point_lines[s]) {
+      const double tolerance = steps[s].point_path->tolerance;
+      if (tracked->line.off > tolerance || tracked->reverse > tolerance) {
+        throw std::runtime_error(steps[s].name + ": smoothed TCP point deviates " +
+            millimeters(tracked->line.off) + " mm from its target line and reverses " +
+            millimeters(tracked->reverse) + " mm (limit " + millimeters(tolerance) + " mm)");
+      }
+    }
     if (!lines[s]) continue;
     check_tcp_line(steps[s], *lines[s]);
     RCLCPP_INFO(rclcpp::get_logger("handover_demo"), "%s TCP line: up to %s mm off, %s mm dip",
