@@ -51,9 +51,43 @@ bool PlaceCupMotion::start(const std::string & arm,
     return false;
   }
   record_ = *picker_.last_pick();
+  aim_at_reference(execute);
   release_ = record_.grasp;
   release_.position.z += pick_.place_clearance;
   return true;
+}
+
+PlaceAim place_aim(const geometry_msgs::msg::Point & grasp,
+    const std::optional<geometry_msgs::msg::Point> & reference,
+    double max_shift) {
+  if (!reference) return {0, 0, true};
+  const double dx = reference->x - grasp.x;
+  const double dy = reference->y - grasp.y;
+  if (std::hypot(dx, dy) > max_shift) return {0, 0, true};
+  return {dx, dy, false};
+}
+
+void PlaceCupMotion::aim_at_reference(bool execute) {
+  auto & grasp = record_.grasp.position;
+  const auto aim = place_aim(grasp, reference_, kMaxReferenceShift);
+  const auto logger = rclcpp::get_logger("handover_demo.cup");
+  if (aim.new_reference) {
+    if (!reference_) {
+      RCLCPP_INFO(logger, "Place: reference set at this pick (%.3f, %.3f)", grasp.x, grasp.y);
+    } else {
+      RCLCPP_WARN(logger, "Place: cup %.0f mm from the reference; this pick is the new reference",
+          1000 * std::hypot(reference_->x - grasp.x, reference_->y - grasp.y));
+    }
+    if (execute) reference_ = grasp; // A preview never sets it.
+    return;
+  }
+  RCLCPP_INFO(logger, "Place: drift %+.1f, %+.1f mm from the reference; placing at the reference",
+      -1000 * aim.dx, -1000 * aim.dy);
+  // Same shift for the retreat: the fingers leave the cup along the pick's own line.
+  for (auto * p : {&record_.grasp.position, &record_.pregrasp.position}) {
+    p->x += aim.dx;
+    p->y += aim.dy;
+  }
 }
 
 bool PlaceCupMotion::carry() {

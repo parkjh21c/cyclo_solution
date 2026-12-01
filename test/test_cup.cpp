@@ -574,6 +574,35 @@ protected:
   rclcpp::executors::SingleThreadedExecutor ros;
 };
 
+geometry_msgs::msg::Point point_xy(double x, double y) {
+  geometry_msgs::msg::Point p;
+  p.x = x;
+  p.y = y;
+  p.z = .75;
+  return p;
+}
+
+TEST(PlaceAim, FirstPickBecomesTheReference) {
+  const auto aim = place_aim(point_xy(.40, .20), std::nullopt, .03);
+  EXPECT_TRUE(aim.new_reference);
+  EXPECT_EQ(aim.dx, 0);
+  EXPECT_EQ(aim.dy, 0);
+}
+
+TEST(PlaceAim, DriftShiftsBackToTheReference) {
+  const auto aim = place_aim(point_xy(.392, .205), point_xy(.40, .20), .03);
+  EXPECT_FALSE(aim.new_reference);
+  EXPECT_NEAR(aim.dx, .008, 1e-12);
+  EXPECT_NEAR(aim.dy, -.005, 1e-12);
+}
+
+TEST(PlaceAim, CupMovedByHandResetsTheReference) {
+  const auto aim = place_aim(point_xy(.37, .22), point_xy(.40, .20), .03); // 36 mm away.
+  EXPECT_TRUE(aim.new_reference);
+  EXPECT_EQ(aim.dx, 0);
+  EXPECT_EQ(aim.dy, 0);
+}
+
 TEST(RefinementGeometry, TiltKeepsPositionYawAndRollAndIncreasesDownwardPitch) {
   for (double yaw : {-1.2, 0., .8}) {
     for (double roll : {-.3, 0., .3}) {

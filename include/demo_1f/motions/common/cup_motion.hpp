@@ -37,6 +37,8 @@ public:
   virtual bool continued_into_handover() const { return false; } // Last pick ran them.
   // Handover side, after start(): the receiver is already inserted; go straight to the grasp.
   virtual void begin_after_insert() {}
+  // A new /run_demo (not a resume): forget what earlier runs left.
+  virtual void begin_demo_run() {}
   bool running() const;
   const std::string & current_phase() const { return phase_; }
 

@@ -158,6 +158,7 @@ void TaskManager::setup_demo_server() {
           demo_cup_inserted_ = false;
           head_settle_started_.reset();
           demo_cup_id_ = handle->get_goal()->cup_id.empty() ? "cup" : handle->get_goal()->cup_id;
+          if (auto * place = demo_cup_module("/place_cup")) place->begin_demo_run();
           demo_pick_only_ = handle->get_goal()->command == "pick";
           demo_initial_only_ = handle->get_goal()->command == "initial";
           demo_loop_ = handle->get_goal()->command == "loop"; // Resume keeps it.
