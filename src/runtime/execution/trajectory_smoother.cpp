@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <moveit/utils/logger.hpp>
 #include <optional>
 #include <rclcpp/duration.hpp>
@@ -42,6 +43,7 @@ double seconds(const builtin_interfaces::msg::Duration & time) {
 }
 
 constexpr double kSegmentJoinTolerance = 1e-3; // rad; <~0.3 mm at the TCP.
+constexpr double kMeasuredBoundTolerance = 5e-3; // rad; ~3 encoder ticks (2*pi/4096 each).
 
 double distance(const Positions & first, const Positions & second) {
   double result = 0;
@@ -259,6 +261,13 @@ SmoothPath smooth_segments(const std::vector<moveit_msgs::msg::RobotTrajectory> 
   if (dofs == 0) {
     throw std::runtime_error("Empty planned joint list");
   }
+  std::vector<std::pair<double, double>> position_bounds; // Unbounded joints: +-infinity.
+  for (const auto & name : trajectory.joint_names) {
+    const auto & bounds = model->getVariableBounds(name);
+    position_bounds.emplace_back(
+        bounds.position_bounded_ ? bounds.min_position_ : -std::numeric_limits<double>::infinity(),
+        bounds.position_bounded_ ? bounds.max_position_ : std::numeric_limits<double>::infinity());
+  }
   std::vector<Positions> positions;
   std::vector<size_t> owners, boundaries;
   Positions planned_endpoint;
@@ -281,10 +290,15 @@ SmoothPath smooth_segments(const std::vector<moveit_msgs::msg::RobotTrajectory> 
         if (found == source.joint_names.end()) {
           throw std::runtime_error("Joint lists differ between segments");
         }
-        const double value = point.positions[found - source.joint_names.begin()];
+        double value = point.positions[found - source.joint_names.begin()];
         if (!std::isfinite(value)) {
           throw std::runtime_error("Nonfinite planned position");
         }
+        // A held measured value a few ticks past a bound (open gripper read -0.0015 rad,
+        // 2026-12-01) is held at the bound; larger excursions still fail the bound check.
+        const auto & [lower, upper] = position_bounds[values.size()];
+        if (value < lower && value >= lower - kMeasuredBoundTolerance) value = lower;
+        if (value > upper && value <= upper + kMeasuredBoundTolerance) value = upper;
         values.push_back(value);
       }
       reordered.push_back(std::move(values));

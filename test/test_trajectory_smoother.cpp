@@ -469,6 +469,19 @@ TEST_F(SmootherTest, JoinsSubMilliradianPlanningGapsAtThePreviousEnd) {
       std::runtime_error);
 }
 
+TEST_F(SmootherTest, HoldsMeasuredValuesJustPastABoundAtTheBound) {
+  // A fully open gripper read one encoder tick below its lower bound (2026-12-01).
+  const double tick = 2 * M_PI / 4096;
+  auto path = smooth_segments({segment({{-2 - tick, 0}, {-2 - tick, 0.2}}), segment({{-2 - tick, 0.2}, {-1.6, 0.3}})},
+      {first, second}, config, model);
+  for (const auto & point : path.trajectory.joint_trajectory.points) {
+    EXPECT_GE(point.positions[0], -2.0);
+  }
+  EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
+  path = smooth_segments({segment({{-2.01, 0}, {-1.6, 0.2}})}, {first}, config, model);
+  EXPECT_THROW(validate_smooth_path(path, {first}, config, *scene), std::runtime_error);
+}
+
 TEST_F(SmootherTest, RejectsMalformedAndNonfinitePaths) {
   auto malformed = segment({{0, 0}, {0.4}});
   EXPECT_THROW(smooth_segments({malformed}, {first}, config, model), std::runtime_error);
