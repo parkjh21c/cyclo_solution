@@ -2,7 +2,7 @@
 """Compare demo runs logged by demo_run_logger.py, grouped by speed settings (no ROS needed).
 
 Prints markdown: runs per setting, then mean step seconds per setting with the change
-from the first setting. Settings = override / arm max_jerk / stopped_velocity / pick speed, accel.
+from the first setting. Settings = override / arm max_acceleration, max_jerk / stopped_velocity / pick speed, accel.
 """
 
 import argparse
@@ -11,7 +11,7 @@ import os
 from collections import OrderedDict, defaultdict
 from statistics import mean
 
-SETTING = ("override", "arm_max_jerk", "stopped_velocity", "pick_speed", "pick_accel")
+SETTING = ("override", "arm_max_accel", "arm_max_jerk", "stopped_velocity", "pick_speed", "pick_accel")
 
 
 def read(path):
@@ -22,7 +22,8 @@ def read(path):
 
 
 def label(run):
-    return "ov{} j{} sv{} p{}/{}".format(*(run.get(k, "") for k in SETTING))
+    values = dict(run, arm_max_accel=run.get("arm_max_accel") or "3.0")  # Older CSVs: 3.0.
+    return "ov{} a{} j{} sv{} p{}/{}".format(*(values.get(k, "") for k in SETTING))
 
 
 def number(text):

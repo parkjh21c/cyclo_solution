@@ -37,7 +37,8 @@ PICK_RESULT = re.compile(r"result ([\w ]+?)(?:, code (\w+))?$")
 
 RUNS = ["run", "command", "started", "ended", "result", "detail", "rounds", "cell_s", "cup_s",
         "total_s", "steps_sum_s", "override", "arm_max_jerk", "stopped_velocity", "pick_speed",
-        "pick_accel"]
+        "pick_accel", "arm_max_accel"]
+OLD_RUN_DEFAULTS = {"arm_max_accel": 3.0}  # Runs logged before the column existed.
 STEPS = ["run", "command", "time", "kind", "step", "seconds", "traj_s", "joint", "v_pct", "a_pct",
          "jerk_pct", "jerk_share", "accel_share", "cruise_share", "verdict"]
 PICKS = ["run", "time", "init", "plan", "wait", "search", "hold", "open", "approach", "close",
@@ -60,10 +61,27 @@ def read_yaml(path):
         return {}
 
 
+def upgrade(path, fields, defaults):
+    """Rewrite an older CSV with the current columns; missing values come from defaults."""
+    with open(path, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+        handle.seek(0)
+        header = next(csv.reader(handle), [])
+    if header == fields:
+        return
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: row.get(k) or defaults.get(k, "") for k in fields})
+
+
 class Writer:
-    def __init__(self, path, fields):
+    def __init__(self, path, fields, defaults=None):
         self.fields = fields
         new = not os.path.exists(path) or os.path.getsize(path) == 0
+        if not new:
+            upgrade(path, fields, defaults or {})
         self.handle = open(path, "a", newline="")
         self.csv = csv.DictWriter(self.handle, fieldnames=fields)
         if new:
@@ -88,7 +106,7 @@ class DemoRunLogger(Node):
         self.pick_file = self.declare_parameter(
             "pick_file", share("ffw_pick", "config/pick.yaml")).value
         os.makedirs(self.out_dir, exist_ok=True)
-        self.runs = Writer(os.path.join(self.out_dir, "runs.csv"), RUNS)
+        self.runs = Writer(os.path.join(self.out_dir, "runs.csv"), RUNS, OLD_RUN_DEFAULTS)
         self.steps = Writer(os.path.join(self.out_dir, "steps.csv"), STEPS)
         self.picks = Writer(os.path.join(self.out_dir, "picks.csv"), PICKS)
         self.run = None
@@ -109,7 +127,8 @@ class DemoRunLogger(Node):
         return {"override": speeds.get("speeds", {}).get("override", ""),
                 "arm_max_jerk": limits.get("arm_r_joint1", {}).get("max_jerk", ""),
                 "stopped_velocity": handover.get("stopped_velocity", ""),
-                "pick_speed": pick.get("speed", ""), "pick_accel": pick.get("accel", "")}
+                "pick_speed": pick.get("speed", ""), "pick_accel": pick.get("accel", ""),
+                "arm_max_accel": limits.get("arm_r_joint1", {}).get("max_acceleration", "")}
 
     def on_trajectory(self, msg):
         try:
