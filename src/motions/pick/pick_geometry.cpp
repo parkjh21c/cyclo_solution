@@ -10,18 +10,19 @@ std::string PickCupConfig::validate(double height) const {
       return "Pick approach settings must be positive and finite";
     }
   }
-  // Speed caps x1.4 on 2026-12-01 for speeds.override 1.4 (was .4/.8, .2/.2, .5/.6).
   if (grasp_height < .05 || grasp_height > height - .04 || stand_off < .10 || stand_off > .20 ||
-      speed > .56 || !std::isfinite(acceleration) || acceleration <= 0 || acceleration > 1 ||
+      speed > .4 * kMenuCapOverride || !std::isfinite(acceleration) || acceleration <= 0 ||
+      acceleration > 1 ||
       !std::isfinite(tcp_forward_offset) || std::abs(tcp_forward_offset) > .03) {
     return "Invalid cup pregrasp geometry or speed";
   }
-  if (!std::isfinite(insert_speed) || insert_speed <= 0 || insert_speed > .28 ||
-      !std::isfinite(insert_acceleration) || insert_acceleration <= 0 || insert_acceleration > .28 ||
-      place_linear.velocity > .28 || place_linear.acceleration > .28 ||
+  if (!std::isfinite(insert_speed) || insert_speed <= 0 || insert_speed > .2 * kMenuCapOverride ||
+      !std::isfinite(insert_acceleration) || insert_acceleration <= 0 ||
+      insert_acceleration > .2 * kMenuCapOverride || place_linear.velocity > .2 * kMenuCapOverride ||
+      place_linear.acceleration > .2 * kMenuCapOverride ||
       !std::isfinite(lift_height) || lift_height < .02 || lift_height > .15 ||
-      !std::isfinite(lift_speed) || lift_speed <= 0 || lift_speed > .7 ||
-      !std::isfinite(lift_acceleration) || lift_acceleration <= 0 || lift_acceleration > .84 ||
+      !std::isfinite(lift_speed) || lift_speed <= 0 || lift_speed > .5 * kMenuCapOverride ||
+      !std::isfinite(lift_acceleration) || lift_acceleration <= 0 || lift_acceleration > 1 ||
       !std::isfinite(close_target) || close_target <= 0 || close_target > 1.1 ||
       !std::isfinite(close_duration) || close_duration <= 0 || close_duration > 3 ||
       !std::isfinite(insert_depth) || insert_depth < 0 || insert_depth > .04 ||

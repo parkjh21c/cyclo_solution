@@ -45,11 +45,11 @@ std::string PourConfig::validate() const {
       sweep_tilt_acceleration <= 0 || sweep_tilt_acceleration > 1) {
     return "Invalid pour sweep shift, speed, hold, lift or clearance";
   }
-  // Speed caps x1.4 on 2026-12-01 for speeds.override 1.4 (was lin .3, ptp .5).
   if (std::abs(hand_yaw_deg) > 180 || std::abs(shift) > .15 || clearance < 0 || clearance > .2 ||
       approach_margin < 0 || wall_height <= 0 || lip_radius <= 0 || axis_behind_tcp < 0 ||
       grasp_height <= 0 || hold_duration < 0 || hold_duration > 30 || lin_speed <= 0 ||
-      lin_speed > .42 || ptp_speed <= 0 || ptp_speed > .7 || return_scale.velocity > .7 || hold_tolerance <= 0 ||
+      lin_speed > .3 * kMenuCapOverride || ptp_speed <= 0 || ptp_speed > .5 * kMenuCapOverride ||
+      return_scale.velocity > .5 * kMenuCapOverride || hold_tolerance <= 0 ||
       tilt_speed <= 0 || tilt_speed > 1 || tilt_acceleration <= 0 || tilt_acceleration > 1 ||
       inner_margin < 0 || inner_length <= 2 * inner_margin || inner_width <= 2 * inner_margin) {
     return "Invalid pour geometry, timing or speed";

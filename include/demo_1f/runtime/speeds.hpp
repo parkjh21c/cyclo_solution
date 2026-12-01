@@ -6,6 +6,9 @@
 #include <vector>
 
 namespace demo_1f {
+// Menu validate() speed caps = pre-override caps x this; keep at or above speeds.override.
+constexpr double kMenuCapOverride = 1.8;
+
 struct MotionScale {
   double velocity{};
   double acceleration{};

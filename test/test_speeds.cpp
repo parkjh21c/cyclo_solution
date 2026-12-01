@@ -63,7 +63,7 @@ void check_demo_scales(double multiplier) {
       "--params-file", DEMO_CONFIG_DIR "/approach.yaml",
       "--params-file", DEMO_CONFIG_DIR "/pick.yaml",
       "--params-file", DEMO_CONFIG_DIR "/speeds.yaml"});
-  // Baselines are per-step values; the deployed override (1.4) is tested separately.
+  // Baselines are per-step values; the deployed override (1.8) is tested separately.
   options.parameter_overrides({rclcpp::Parameter("speeds.override", multiplier)});
   rclcpp::Node node("handover_demo", options);
   const SpeedConfig speeds(node);
@@ -121,7 +121,7 @@ TEST(DemoSpeeds, HalfOverrideHalvesEveryPreviousScale) {
 }
 
 TEST(DemoSpeeds, DeployedOverridePassesEveryMenuCap) {
-  check_demo_scales(1.4); // Menu validate() caps were raised x1.4 on 2026-12-01.
+  check_demo_scales(1.8); // Menu validate() caps = pre-override caps x1.8 (2026-12-01).
 }
 
 TEST(DemoSpeeds, CapsTheProductAndInheritsAnOmittedSequenceAxis) {
