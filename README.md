@@ -127,6 +127,8 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
 `steps`에서 빠진 채 `motion_sequences`에 정의만 된 단계의 항목은 허용합니다.
 `handover.launch.py`와 `full_demo.launch.py`의 `speeds_config` 인자로 이 파일을 지정할 수 있습니다.
 관절의 물리적 상한은 `config/sg2_joint_limits.yaml`에서 정하며 jerk에는 단계 배율을 적용하지 않습니다.
+팔 `max_jerk`는 12(Ruckig에는 ×0.5 = 6 rad/s³)입니다. 2026-12-01 이전 6에서는 관절 직선·연속 경로가 jerk에 묶여
+배율을 올려도 빨라지지 않았습니다(`tools/trajectory_limits.py`로 bag에서 확인).
 
 `full_demo.launch.py`는 기본으로 `demo_run_logger`(구독만 함)를 함께 띄워 `d`/`l` 실행마다
 `/root/demo_runs/`의 `runs.csv`(실행 결과·시간·속도 설정), `steps.csv`(단계 시간, 궤적의 한계 대비 v/a/jerk),
