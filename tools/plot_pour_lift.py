@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Plot right-arm link heights and joints from a menu 8 bag (read-only, offline)."""
+"""Plot right-arm link heights, TCP speed and joints from a menu 8 bag (read-only, offline)."""
 
 import argparse
 import glob
+import math
 import os
 import re
 
@@ -54,18 +55,39 @@ def read_bag(path):
 
 
 def link_heights(buffer, stamps):
-    times, heights = [], {link: [] for link in LINKS}
+    times, heights, tcp = [], {link: [] for link in LINKS}, []
     for t in stamps:
         stamp = Time(sec=int(t), nanosec=int((t - int(t)) * 1e9))
         try:
-            values = [buffer.lookup_transform(BASE, link, stamp).transform.translation.z
-                      for link in LINKS]
+            transforms = [buffer.lookup_transform(BASE, link, stamp).transform for link in LINKS]
         except Exception:  # Outside the TF cache at the bag edges.
             continue
         times.append(t)
-        for link, z in zip(LINKS, values):
-            heights[link].append(z)
-    return times, heights
+        for link, transform in zip(LINKS, transforms):
+            heights[link].append(transform.translation.z)
+        p, q = transforms[0].translation, transforms[0].rotation  # LINKS[0] is the TCP.
+        tcp.append(((p.x, p.y, p.z), (q.x, q.y, q.z, q.w)))
+    return times, heights, tcp
+
+
+def tcp_speeds(times, tcp, half=2):
+    # Central differences over +-half samples (~20 ms at 100 Hz) to tame TF jitter.
+    speed, vz, omega = [], [], []
+    for i in range(len(times)):
+        a, b = max(0, i - half), min(len(times) - 1, i + half)
+        dt = times[b] - times[a]
+        if dt <= 0:
+            speed.append(0.0)
+            vz.append(0.0)
+            omega.append(0.0)
+            continue
+        (pa, qa), (pb, qb) = tcp[a], tcp[b]
+        d = [pb[k] - pa[k] for k in range(3)]
+        speed.append(math.sqrt(sum(x * x for x in d)) / dt)
+        vz.append(d[2] / dt)
+        dot = min(1.0, abs(sum(qa[k] * qb[k] for k in range(4))))
+        omega.append(2 * math.acos(dot) / dt)
+    return speed, vz, omega
 
 
 def read_steps(log, start, end):
@@ -91,6 +113,17 @@ def style(ax):
     ax.set_axisbelow(True)
 
 
+def report_speeds(steps, times, speed, vz, omega):
+    print("step            peak_speed_m/s  peak_up_m/s  peak_down_m/s  peak_omega_rad/s")
+    for name, begin, done in steps:
+        index = [i for i, t in enumerate(times) if begin <= t <= done]
+        if not index:
+            continue
+        print(f"{name:15s} {max(speed[i] for i in index):14.3f} "
+              f"{max(vz[i] for i in index):12.3f} {-min(vz[i] for i in index):14.3f} "
+              f"{max(omega[i] for i in index):16.3f}")
+
+
 def report(steps, times, heights):
     print("step            link            start_z   min_z   max_z  dip_below_start_mm")
     for name, begin, done in steps:
@@ -113,15 +146,17 @@ def main():
     log = args.log or max(glob.glob(os.path.expanduser("~/.ros/log/handover_demo_node_*.log")),
                           key=os.path.getmtime)
     buffer, stamps, joints = read_bag(args.bag)
-    times, heights = link_heights(buffer, stamps)
+    times, heights, tcp = link_heights(buffer, stamps)
     if not times:
         raise SystemExit("No TF samples for " + ", ".join(LINKS))
     t0 = times[0]
     steps = read_steps(log, t0, times[-1])
     report(steps, times, heights)
+    speed, vz, omega = tcp_speeds(times, tcp)
+    report_speeds(steps, times, speed, vz, omega)
 
-    fig, (top, bottom) = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
-    for ax in (top, bottom):
+    fig, (top, middle, bottom) = plt.subplots(3, 1, figsize=(12, 11), sharex=True)
+    for ax in (top, middle, bottom):
         style(ax)
         for name, begin, done in steps:
             ax.axvspan(begin - t0, done - t0, color=STEP_COLORS.get(name, "#f4f4f2"), zorder=0)
@@ -133,6 +168,17 @@ def main():
         top.plot(x, heights[link], color=color, linewidth=1.6, label=link)
     top.set_ylabel("z in base_link [m]", color=INK, fontsize=9)
     top.legend(frameon=False, fontsize=8, loc="lower left")
+    middle.axhline(0, color=MUTED, linewidth=0.6)
+    middle.plot(x, speed, color="#2a78d6", linewidth=1.6, label="TCP speed |v| [m/s]")
+    middle.plot(x, vz, color="#7d4fc4", linewidth=1.2, label="TCP v_z [m/s] (+ up)")
+    middle.set_ylabel("TCP linear velocity [m/s]", color=INK, fontsize=9)
+    middle.legend(frameon=False, fontsize=8, loc="upper left")
+    angular = middle.twinx()
+    angular.plot(x, omega, color="#eb6834", linewidth=1.0, alpha=0.8, label="TCP |omega| [rad/s]")
+    angular.set_ylabel("TCP angular speed [rad/s]", color="#eb6834", fontsize=9)
+    angular.tick_params(colors="#eb6834", labelsize=8)
+    angular.spines["top"].set_visible(False)
+    angular.legend(frameon=False, fontsize=8, loc="upper right")
     jx = [t - t0 for t in stamps]
     for name in JOINTS:
         bottom.plot(jx, joints[name], linewidth=1.2, label=name.replace("arm_r_", ""))
