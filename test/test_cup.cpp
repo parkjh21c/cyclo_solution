@@ -2644,13 +2644,13 @@ TEST(PickGeometry, InsertKeepsMeasuredOrientationAndGraspHeight) {
   EXPECT_FALSE(c.validate(.165).empty());
   c.insert_depth = .02;
   ASSERT_TRUE(c.validate(.165).empty());
-  c.speed = .45;
+  c.speed = .6;
   EXPECT_FALSE(c.validate(.165).empty());
   c.speed = .2;
-  c.acceleration = .9;
+  c.acceleration = 1.1;
   EXPECT_FALSE(c.validate(.165).empty());
   c.acceleration = .4;
-  for (double scale : {0., .7, std::numeric_limits<double>::quiet_NaN()}) {
+  for (double scale : {0., .9, std::numeric_limits<double>::quiet_NaN()}) {
     c.lift_acceleration = scale;
     EXPECT_FALSE(c.validate(.165).empty()) << scale;
     c.lift_acceleration = .4;

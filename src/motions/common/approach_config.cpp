@@ -87,11 +87,13 @@ std::string ApproachConfig::validate(const std::string & arm) const {
     return "View retry delay must be shorter than wrist observation timeout";
   }
   if (refine_pitch_step_deg > 5 || refine_pitch_ceiling_deg > 80 ||
-      refine_max_correction > .15 || refine_speed > .1 || refine_clearance < .03 ||
+      refine_max_correction > .15 || refine_speed > .14 || refine_clearance < .03 ||
       refine_clearance > .15) {
     return "Invalid refinement tilt, correction, speed or clearance limits";
   }
-  if (refine_correction_speed > .2 || refine_correction_acceleration > .15 ||
+  // Speed caps x1.4 on 2026-12-01 for speeds.override 1.4 (was .1, .2/.15).
+  if (refine_correction_speed > .28 || refine_correction_acceleration > .21 ||
+      withdraw.velocity > .28 || withdraw.acceleration > .21 ||
       refine_lower_distance > .03 || refine_clearance - refine_lower_distance < .015 ||
       !std::isfinite(refine_gripper_open) || refine_gripper_open < 0 || refine_gripper_open > .8) {
     return "Invalid refinement release or speed settings";

@@ -1,7 +1,7 @@
 handover_demo:
   ros__parameters:
     speeds:
-      override: 1.0 # All demo menus; multiply each scale, then cap at 1.0. Entries are <= 1.0; unused names fail startup.
+      override: 1.4 # All demo menus; multiply each scale, then cap at 1.0 (2026-12-01: 1.0 -> 1.4, menu caps raised x1.4). Entries are <= 1.0; unused names fail startup.
       default: {velocity: 0.15, acceleration: 0.15} # All demo menus; includes menu 1 open_left/open_right.
       sequences: # motion_sequences/<sequence>/<step>; omitted scales inherit default.
         initial_pose:

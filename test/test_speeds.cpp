@@ -2,6 +2,7 @@
 #include "demo_1f/motions/pick/pick_geometry.hpp"
 #include "demo_1f/motions/pour/pour_geometry.hpp"
 #include "demo_1f/runtime/config.hpp"
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <limits>
 #include <map>
@@ -50,8 +51,8 @@ const std::map<std::string, MotionScale> sequence_baseline = {
 };
 
 void expect_scale(MotionScale actual, MotionScale baseline, double multiplier) {
-  EXPECT_EQ(actual.velocity, baseline.velocity * multiplier);
-  EXPECT_EQ(actual.acceleration, baseline.acceleration * multiplier);
+  EXPECT_EQ(actual.velocity, std::min(1.0, baseline.velocity * multiplier));
+  EXPECT_EQ(actual.acceleration, std::min(1.0, baseline.acceleration * multiplier));
 }
 
 void check_demo_scales(double multiplier) {
@@ -62,9 +63,8 @@ void check_demo_scales(double multiplier) {
       "--params-file", DEMO_CONFIG_DIR "/approach.yaml",
       "--params-file", DEMO_CONFIG_DIR "/pick.yaml",
       "--params-file", DEMO_CONFIG_DIR "/speeds.yaml"});
-  if (multiplier != 1.0) {
-    options.parameter_overrides({rclcpp::Parameter("speeds.override", multiplier)});
-  }
+  // Baselines are per-step values; the deployed override (1.4) is tested separately.
+  options.parameter_overrides({rclcpp::Parameter("speeds.override", multiplier)});
   rclcpp::Node node("handover_demo", options);
   const SpeedConfig speeds(node);
   const auto config = load_config(node, speeds);
@@ -118,6 +118,10 @@ TEST(DemoSpeeds, DefaultOverrideMatchesEveryPreviousScale) {
 
 TEST(DemoSpeeds, HalfOverrideHalvesEveryPreviousScale) {
   check_demo_scales(.5);
+}
+
+TEST(DemoSpeeds, DeployedOverridePassesEveryMenuCap) {
+  check_demo_scales(1.4); // Menu validate() caps were raised x1.4 on 2026-12-01.
 }
 
 TEST(DemoSpeeds, CapsTheProductAndInheritsAnOmittedSequenceAxis) {
