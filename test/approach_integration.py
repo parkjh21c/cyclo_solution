@@ -15,7 +15,8 @@ from rclpy.action import ActionClient
 from tf2_ros import TransformBroadcaster
 
 
-def run_approach(node, tf_buffer, root, work, processes, start, wait, urdf_path, demo_config):
+def run_approach(node, tf_buffer, root, work, processes, start, wait, urdf_path,
+                 demo_config, speeds_config):
     assert os.environ.get("DEMO_ISOLATED_TEST") == "1"
     tcp = tf_buffer.lookup_transform("base_link", "end_effector_l_link", rclpy.time.Time())
     position = tcp.transform.translation
@@ -46,6 +47,7 @@ def run_approach(node, tf_buffer, root, work, processes, start, wait, urdf_path,
             "start_moveit:=true",
             "description_file:=" + str(urdf_path),
             "config:=" + str(demo_config),
+            "speeds_config:=" + str(speeds_config),
             "approach_config:=" + str(approach_config),
         ],
     )

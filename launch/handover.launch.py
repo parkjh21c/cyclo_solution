@@ -45,6 +45,7 @@ def demo_node(context):
                 LaunchConfiguration("demo_config"),
                 LaunchConfiguration("approach_config"),
                 LaunchConfiguration("pick_config"),
+                LaunchConfiguration("speeds_config"),
                 {
                     "use_sim_time": LaunchConfiguration("use_sim_time"),
                     "robot_description": description,
@@ -79,6 +80,12 @@ def generate_launch_description():
                 "pick_config",
                 default_value=PathJoinSubstitution(
                     [FindPackageShare("demo_1f"), "config", "pick.yaml"]
+                ),
+            ),
+            DeclareLaunchArgument(
+                "speeds_config",
+                default_value=PathJoinSubstitution(
+                    [FindPackageShare("demo_1f"), "config", "speeds.yaml"]
                 ),
             ),
             DeclareLaunchArgument("demo_config", default_value=PathJoinSubstitution(

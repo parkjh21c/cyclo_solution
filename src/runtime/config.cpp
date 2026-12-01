@@ -212,7 +212,7 @@ std::string validate_motion_sequence(const MotionSequence & sequence, const Conf
   return {};
 }
 
-Config load_config(rclcpp::Node & node) {
+Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   Config c;
   rcl_interfaces::msg::ParameterDescriptor descriptor;
   descriptor.read_only = true;
@@ -241,11 +241,9 @@ Config load_config(rclcpp::Node & node) {
   c.tf_max_age = number("tf_max_age", c.tf_max_age);
   c.settle_time = number("settle_time", c.settle_time);
   c.cancel_timeout = number("cancel_timeout", c.cancel_timeout);
-  c.velocity_scale = number("velocity_scale", c.velocity_scale);
-  c.acceleration_scale = number("acceleration_scale", c.acceleration_scale);
-  if (c.velocity_scale > 1 || c.acceleration_scale > 1) {
-    throw std::invalid_argument("Motion scaling must be in (0, 1]");
-  }
+  const auto defaults = speeds.resolve("default");
+  c.velocity_scale = defaults.velocity;
+  c.acceleration_scale = defaults.acceleration;
   c.planning_time = number("planning_time", c.planning_time);
   c.ompl_planning_attempts = node.declare_parameter<int>(
       "ompl_planning_attempts", c.ompl_planning_attempts, descriptor);
@@ -405,9 +403,9 @@ Config load_config(rclcpp::Node & node) {
       step.tolerance = node.declare_parameter<double>(q + "tolerance", 0.02, descriptor);
       step.planning_tolerance =
           node.declare_parameter<double>(q + "planning_tolerance", 0.0, descriptor);
-      step.velocity_scale = node.declare_parameter<double>(q + "velocity_scale", 0.0, descriptor);
-      step.acceleration_scale =
-          node.declare_parameter<double>(q + "acceleration_scale", 0.0, descriptor);
+      const auto scale = speeds.resolve("sequences." + direction + "." + name);
+      step.velocity_scale = scale.velocity;
+      step.acceleration_scale = scale.acceleration;
       step.blend_with_next = node.declare_parameter<bool>(q + "blend_with_next", false, descriptor);
       step.hold_arm = text(q + "hold_arm", "");
       step.hold_tolerance = node.declare_parameter<double>(q + "hold_tolerance", 0.001, descriptor);

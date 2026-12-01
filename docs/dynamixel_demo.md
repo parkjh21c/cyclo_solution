@@ -199,7 +199,8 @@ ros2 action send_goal /run_demo demo_1f/action/RunDemo \
    own goal and collision model while background tracking continues for future requests.
    This memory is reset with the node and assumes a stationary robot base.
 5. REFINE_CUP: wrist rim observation, pitch search, correction/lowering and release.
-   Pitch speed is 0.06. After at least three fresh unconfirmed frames and one second
+   Pitch uses `speeds.approach.refine_pitch` (0.06/0.015) from `config/speeds.yaml`.
+   After at least three fresh unconfirmed frames and one second
    without stability progress, increase pitch by 5 degrees up to 75 degrees.
    Advancing stability keeps the current angle. The overall 15-second search budget
    includes observation and pitch planning/execution; an active pitch is cancelled

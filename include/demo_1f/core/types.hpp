@@ -145,8 +145,9 @@ struct Config {
   double tf_max_age{0.5};
   double settle_time{0.25};
   double cancel_timeout{3.0};
-  double velocity_scale{0.1};
-  double acceleration_scale{0.1};
+  // Loaded from speeds.yaml.
+  double velocity_scale{};
+  double acceleration_scale{};
   double planning_time{5.0};
   int ompl_planning_attempts{3}; // Shared time budget; compare joint-space path lengths.
   double pose_position_tolerance{0.005};

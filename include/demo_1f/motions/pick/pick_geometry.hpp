@@ -1,16 +1,13 @@
 #pragma once
 #include <geometry_msgs/msg/pose.hpp>
 #include <optional>
-#include <rclcpp/rclcpp.hpp>
+#include "demo_1f/runtime/speeds.hpp"
 
 namespace demo_1f {
 struct PickCupConfig {
-  double grasp_height{.065}, stand_off{.12}, speed{.12};
-  double acceleration{.4}; // Pilz PTP acceleration scale for the pregrasp and clear moves.
+  double grasp_height{.065}, stand_off{.12};
   double tcp_forward_offset{-.03};
-  double insert_speed{.06}, lift_height{.08};
-  double insert_acceleration{.015}; // Pilz LIN acceleration scale for insert, lower and lift.
-  double lift_speed{.3}, lift_acceleration{.4}; // Joint-line lift scales (LIN fallback: insert).
+  double lift_height{.08};
   double insert_depth{.02}; // Extra insert past pads-on-axis; moves the cup toward the palm.
   double clear_height{.05}; // Fallback waypoint height above the rim, over the pregrasp.
   // Fixed hand heading (robot +X = 0, left +) and downward tilt; jaws stay horizontal.
@@ -22,10 +19,15 @@ struct PickCupConfig {
   double insert_line_tolerance{.003}; // Continuous insert: TCP off the straight line, meters.
   double insert_drop_tolerance{.002}; // Continuous insert: TCP below the lower end, meters.
   double place_clearance{.005}; // Place: release this far above the recorded grasp height.
+  // Loaded from speeds.yaml.
+  double speed{}, acceleration{}; // PTP pregrasp and clear moves.
+  double insert_speed{}, insert_acceleration{}; // LIN insert and lift fallback.
+  double lift_speed{}, lift_acceleration{}; // Joint-line lift.
+  MotionScale place_carry, place_linear;
   std::string validate(double cup_height) const;
 };
 
-PickCupConfig load_pick_config(rclcpp::Node & node);
+PickCupConfig load_pick_config(rclcpp::Node & node, const SpeedConfig & speeds);
 geometry_msgs::msg::Pose cup_grasp_pose(const geometry_msgs::msg::Point & rim,
     double cup_height,
     const PickCupConfig & config,

@@ -26,10 +26,10 @@ private:
 
   bool begin_approach();
   bool fixed_mode() const; // Fixed PTP first: independent-return path only.
-  Step fixed_step(const geometry_msgs::msg::Pose & pose, double speed) const;
+  Step fixed_step(const geometry_msgs::msg::Pose & pose) const;
   bool arm_unmoved() const; // Measured arm joints still at the fixed step's start.
-  Step approach_step(const geometry_msgs::msg::Pose & pose, double speed) const;
-  bool dispatch(const geometry_msgs::msg::Pose & pose, double speed);
+  Step approach_step(const geometry_msgs::msg::Pose & pose) const;
+  bool dispatch(const geometry_msgs::msg::Pose & pose);
   std::vector<Step> other_arm_steps() const;
   bool next_sequential();
   HeadCupObserver observer_{context_, config_};

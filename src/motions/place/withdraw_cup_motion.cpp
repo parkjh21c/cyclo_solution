@@ -99,8 +99,8 @@ void WithdrawCupMotion::tick() {
   const auto & q = target.orientation;
   step.target = {p.x, p.y, p.z, q.x, q.y, q.z, q.w};
   step.timeout = 30;
-  step.velocity_scale = config_.refine_correction_speed;
-  step.acceleration_scale = step.velocity_scale * .25;
+  step.velocity_scale = config_.withdraw.velocity;
+  step.acceleration_scale = config_.withdraw.acceleration;
   result_.detail = arm_ + ": " + phase_;
   execute_step(step);
 }

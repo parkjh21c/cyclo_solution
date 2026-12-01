@@ -9,7 +9,7 @@ rclcpp::Logger logger() {
 }
 } // namespace
 
-Step ApproachCupMotion::approach_step(const geometry_msgs::msg::Pose & pose, double speed) const {
+Step ApproachCupMotion::approach_step(const geometry_msgs::msg::Pose & pose) const {
   Step step;
   step.name = phase_;
   step.type = "pose";
@@ -26,7 +26,8 @@ Step ApproachCupMotion::approach_step(const geometry_msgs::msg::Pose & pose, dou
   const auto & q = pose.orientation;
   step.target = {p.x, p.y, p.z, q.x, q.y, q.z, q.w};
   step.timeout = 45;
-  step.velocity_scale = step.acceleration_scale = speed;
+  step.velocity_scale = config_.travel_scale;
+  step.acceleration_scale = config_.travel_acceleration;
   return step;
 }
 
@@ -34,7 +35,7 @@ bool ApproachCupMotion::fixed_mode() const {
   return config_.fixed_pose && config_.independent_return;
 }
 
-Step ApproachCupMotion::fixed_step(const geometry_msgs::msg::Pose & pose, double speed) const {
+Step ApproachCupMotion::fixed_step(const geometry_msgs::msg::Pose & pose) const {
   Step step;
   step.name = phase_;
   step.type = "pose"; // Full pose without tcp_* goal constraints: Pilz PTP.
@@ -44,7 +45,8 @@ Step ApproachCupMotion::fixed_step(const geometry_msgs::msg::Pose & pose, double
   const auto & q = pose.orientation;
   step.target = {p.x, p.y, p.z, q.x, q.y, q.z, q.w};
   step.timeout = 45;
-  step.velocity_scale = step.acceleration_scale = speed;
+  step.velocity_scale = config_.travel_scale;
+  step.acceleration_scale = config_.travel_acceleration;
   return step;
 }
 
@@ -60,8 +62,8 @@ bool ApproachCupMotion::arm_unmoved() const {
   return !start_joints_.empty();
 }
 
-bool ApproachCupMotion::dispatch(const geometry_msgs::msg::Pose & pose, double speed) {
-  return execute_step(approach_step(pose, speed));
+bool ApproachCupMotion::dispatch(const geometry_msgs::msg::Pose & pose) {
+  return execute_step(approach_step(pose));
 }
 
 std::vector<Step> ApproachCupMotion::other_arm_steps() const {
@@ -102,7 +104,7 @@ bool ApproachCupMotion::next_sequential() {
     return execute_step(other_steps_[other_next_++]);
   }
   sequential_ = false;
-  return dispatch(approach_target_.pose, config_.travel_scale);
+  return dispatch(approach_target_.pose);
 }
 
 bool ApproachCupMotion::begin_approach() {
@@ -125,18 +127,18 @@ bool ApproachCupMotion::begin_approach() {
     }
     fixed_ = true;
     method_ = "fixed PTP";
-    return execute_step(fixed_step(approach_target_.pose, config_.travel_scale));
+    return execute_step(fixed_step(approach_target_.pose));
   }
   method_ = "OMPL";
   if (other_steps_.empty()) {
-    return dispatch(approach_target_.pose, config_.travel_scale);
+    return dispatch(approach_target_.pose);
   }
   std::string reason;
   if (!context_.ready(reason)) {
     fail("ROBOT_NOT_READY", reason);
     return false;
   }
-  if (executor_.start_paired(approach_step(approach_target_.pose, config_.travel_scale),
+  if (executor_.start_paired(approach_step(approach_target_.pose),
           other_steps_)) {
     paired_ = moving_ = true;
     return true;
@@ -206,7 +208,7 @@ void ApproachCupMotion::tick() {
       RCLCPP_INFO(logger(), "MOVE_TO_OBSERVE: fixed PTP failed before motion (%s: %s); "
           "falling back to OMPL", outcome.code.c_str(), outcome.detail.c_str());
       approach_target_.pose = range_target_;
-      dispatch(range_target_, config_.travel_scale);
+      dispatch(range_target_);
       return;
     }
     fixed_ = false;

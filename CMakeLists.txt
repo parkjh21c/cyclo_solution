@@ -60,6 +60,7 @@ rosidl_get_typesupport_target(typesupport_target ${PROJECT_NAME} rosidl_typesupp
 add_library(
   demo_runtime SHARED
   src/runtime/config.cpp
+  src/runtime/speeds.cpp
   src/runtime/state/robot_context.cpp
   src/runtime/state/cup_observations.cpp
   src/runtime/state/head_cup_tracker.cpp
@@ -184,6 +185,7 @@ add_executable(handover_demo_node src/nodes/main.cpp)
 target_link_libraries(handover_demo_node demo_tasks)
 add_executable(check_feedback src/nodes/check_feedback.cpp)
 target_link_libraries(check_feedback demo_runtime)
+ament_target_dependencies(check_feedback ament_index_cpp)
 add_executable(check_pour_plans tools/check_pour_plans.cpp)
 target_link_libraries(check_pour_plans demo_motions)
 install(TARGETS check_pour_plans RUNTIME DESTINATION lib/${PROJECT_NAME})
@@ -241,7 +243,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_cup demo_tasks cup_detector)
   ament_target_dependencies(test_cup pluginlib)
   set_tests_properties(test_cup PROPERTIES ENVIRONMENT "RMW_IMPLEMENTATION=rmw_fastrtps_cpp")
-  ament_add_gtest(test_handover test/test_handover.cpp TIMEOUT 90)
+  ament_add_gtest(test_handover test/test_handover.cpp test/test_speeds.cpp TIMEOUT 90)
+  target_compile_definitions(test_handover PRIVATE DEMO_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
   target_link_libraries(test_handover demo_tasks)
   set_tests_properties(test_handover PROPERTIES ENVIRONMENT
     "RMW_IMPLEMENTATION=rmw_fastrtps_cpp;ROS_DOMAIN_ID=152;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")

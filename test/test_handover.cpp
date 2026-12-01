@@ -30,43 +30,60 @@ class RosEnvironment : public ::testing::Environment {
 
 auto * environment = ::testing::AddGlobalTestEnvironment(new RosEnvironment);
 
+Config load_test_config(rclcpp::Node & node) {
+  return load_config(node, SpeedConfig(node));
+}
+
+rclcpp::NodeOptions planning_config_options() {
+  return rclcpp::NodeOptions().parameter_overrides({
+      rclcpp::Parameter("speeds.override", 1.0),
+      rclcpp::Parameter("speeds.default.velocity", .1),
+      rclcpp::Parameter("speeds.default.acceleration", .1)});
+}
+
+void add_planning_overrides(rclcpp::NodeOptions & options,
+    const std::vector<rclcpp::Parameter> & parameters) {
+  auto values = options.parameter_overrides();
+  values.insert(values.end(), parameters.begin(), parameters.end());
+  options.parameter_overrides(values);
+}
+
 TEST(PlanningConfig, CandidateCountIsBoundedAndReadOnly) {
-  auto defaults = std::make_shared<rclcpp::Node>("planning_config_default");
-  EXPECT_EQ(load_config(*defaults).ompl_planning_attempts, 3);
+  auto defaults = std::make_shared<rclcpp::Node>("planning_config_default", planning_config_options());
+  EXPECT_EQ(load_test_config(*defaults).ompl_planning_attempts, 3);
   EXPECT_TRUE(defaults->describe_parameter("ompl_planning_attempts").read_only);
   for (int count : {0, 1, 3, 8, 9}) {
-    rclcpp::NodeOptions options;
-    options.parameter_overrides({rclcpp::Parameter("ompl_planning_attempts", count)});
+    auto options = planning_config_options();
+    add_planning_overrides(options, {rclcpp::Parameter("ompl_planning_attempts", count)});
     auto node = std::make_shared<rclcpp::Node>("planning_config_override", options);
     if (count == 0 || count == 9) {
-      EXPECT_THROW(load_config(*node), std::invalid_argument);
+      EXPECT_THROW(load_test_config(*node), std::invalid_argument);
     } else {
-      EXPECT_EQ(load_config(*node).ompl_planning_attempts, count);
+      EXPECT_EQ(load_test_config(*node).ompl_planning_attempts, count);
     }
   }
 }
 
 TEST(PlanningConfig, ArmSettleTimeInheritsAndStaysWithinSettleTime) {
-  auto defaults = std::make_shared<rclcpp::Node>("arm_settle_default");
-  EXPECT_DOUBLE_EQ(load_config(*defaults).arm_settle_time, 0.0);
+  auto defaults = std::make_shared<rclcpp::Node>("arm_settle_default", planning_config_options());
+  EXPECT_DOUBLE_EQ(load_test_config(*defaults).arm_settle_time, 0.0);
   EXPECT_TRUE(defaults->describe_parameter("arm_settle_time").read_only);
   for (double value : {-.01, .1, .25, .3}) {
-    rclcpp::NodeOptions options;
-    options.parameter_overrides(
-        {rclcpp::Parameter("settle_time", .25), rclcpp::Parameter("arm_settle_time", value)});
+    auto options = planning_config_options();
+    add_planning_overrides(options, {rclcpp::Parameter("settle_time", .25), rclcpp::Parameter("arm_settle_time", value)});
     auto node = std::make_shared<rclcpp::Node>("arm_settle_override", options);
     if (value < 0 || value > .25) {
-      EXPECT_THROW(load_config(*node), std::invalid_argument);
+      EXPECT_THROW(load_test_config(*node), std::invalid_argument);
     } else {
-      EXPECT_DOUBLE_EQ(load_config(*node).arm_settle_time, value);
+      EXPECT_DOUBLE_EQ(load_test_config(*node).arm_settle_time, value);
     }
   }
 }
 
 TEST(PlanningConfig, ExplicitHeldArmCorridorIsLoadedAndReadOnly) {
-  rclcpp::NodeOptions options;
+  auto options = planning_config_options();
   const std::string prefix = "motion_sequences.cup_left_to_right.";
-  options.parameter_overrides({
+  add_planning_overrides(options, {
       rclcpp::Parameter(prefix + "steps", std::vector<std::string>{"cup_ready"}),
       rclcpp::Parameter(prefix + "cup_ready.type", "dual_joint"),
       rclcpp::Parameter(prefix + "cup_ready.left_target", std::vector<double>(7, .1)),
@@ -74,7 +91,7 @@ TEST(PlanningConfig, ExplicitHeldArmCorridorIsLoadedAndReadOnly) {
       rclcpp::Parameter(prefix + "cup_ready.hold_arm", "left"),
       rclcpp::Parameter(prefix + "cup_ready.hold_tolerance", .001)});
   auto node = std::make_shared<rclcpp::Node>("held_arm_config", options);
-  auto config = load_config(*node);
+  auto config = load_test_config(*node);
   auto sequence = config.motion_sequences.at("cup_left_to_right");
   ASSERT_EQ(sequence.steps.size(), 1u);
   EXPECT_EQ(sequence.steps.front().hold_arm, "left");
@@ -90,16 +107,16 @@ TEST(PlanningConfig, ExplicitHeldArmCorridorIsLoadedAndReadOnly) {
 }
 
 TEST(PlanningConfig, JointLineIsLoadedAndRequiresAPlainDualJointStep) {
-  rclcpp::NodeOptions options;
+  auto options = planning_config_options();
   const std::string prefix = "motion_sequences.cup_left_to_right.";
-  options.parameter_overrides({
+  add_planning_overrides(options, {
       rclcpp::Parameter(prefix + "steps", std::vector<std::string>{"cup_ready"}),
       rclcpp::Parameter(prefix + "cup_ready.type", "dual_joint"),
       rclcpp::Parameter(prefix + "cup_ready.left_target", std::vector<double>(7, .1)),
       rclcpp::Parameter(prefix + "cup_ready.right_target", std::vector<double>(7, -.1)),
       rclcpp::Parameter(prefix + "cup_ready.joint_line", true)});
   auto node = std::make_shared<rclcpp::Node>("joint_line_config", options);
-  auto config = load_config(*node);
+  auto config = load_test_config(*node);
   auto sequence = config.motion_sequences.at("cup_left_to_right");
   ASSERT_EQ(sequence.steps.size(), 1u);
   EXPECT_TRUE(sequence.steps.front().joint_line);
@@ -118,9 +135,9 @@ TEST(PlanningConfig, JointLineIsLoadedAndRequiresAPlainDualJointStep) {
 }
 
 TEST(PlanningConfig, JointLineReplanIsLoadedAndGripperLinesAreAccepted) {
-  rclcpp::NodeOptions options;
+  auto options = planning_config_options();
   const std::string prefix = "motion_sequences.left_to_right.";
-  options.parameter_overrides({
+  add_planning_overrides(options, {
       rclcpp::Parameter(prefix + "steps", std::vector<std::string>{"open_approach"}),
       rclcpp::Parameter(prefix + "open_approach.type", "dual_joint_gripper"),
       rclcpp::Parameter(prefix + "open_approach.arm", "receiver"),
@@ -130,7 +147,7 @@ TEST(PlanningConfig, JointLineReplanIsLoadedAndGripperLinesAreAccepted) {
       rclcpp::Parameter(prefix + "open_approach.joint_line", true),
       rclcpp::Parameter(prefix + "open_approach.joint_line_replan", true)});
   auto node = std::make_shared<rclcpp::Node>("joint_line_replan_config", options);
-  auto config = load_config(*node);
+  auto config = load_test_config(*node);
   auto sequence = config.motion_sequences.at("left_to_right");
   ASSERT_EQ(sequence.steps.size(), 1u);
   EXPECT_TRUE(sequence.steps.front().joint_line);
@@ -150,16 +167,16 @@ TEST(PlanningConfig, JointLineReplanIsLoadedAndGripperLinesAreAccepted) {
 }
 
 TEST(PlanningConfig, LeftReturnKeepsItsExplicitLeftArm) {
-  rclcpp::NodeOptions options;
+  auto options = planning_config_options();
   const std::string prefix = "motion_sequences.left_return.";
-  options.parameter_overrides({
+  add_planning_overrides(options, {
       rclcpp::Parameter(prefix + "steps", std::vector<std::string>{"left_home"}),
       rclcpp::Parameter(prefix + "left_home.type", "joint"),
       rclcpp::Parameter(prefix + "left_home.arm", "left"),
       rclcpp::Parameter(prefix + "left_home.target",
           std::vector<double>{1.05, 0.0, 0.0, -2.27, 0.0, 0.35, 0.0})});
   auto node = std::make_shared<rclcpp::Node>("left_return_config", options);
-  const auto config = load_config(*node);
+  const auto config = load_test_config(*node);
   const auto & sequence = config.motion_sequences.at("left_return");
   ASSERT_EQ(sequence.steps.size(), 1u);
   EXPECT_EQ(sequence.steps.front().arm, "left"); // Not resolved through giver/receiver.
@@ -167,16 +184,16 @@ TEST(PlanningConfig, LeftReturnKeepsItsExplicitLeftArm) {
 }
 
 TEST(PlanningConfig, CupRightReturnResolvesTheGiverToTheRightArm) {
-  rclcpp::NodeOptions options;
+  auto options = planning_config_options();
   const std::string prefix = "motion_sequences.cup_right_return.";
-  options.parameter_overrides({
+  add_planning_overrides(options, {
       rclcpp::Parameter(prefix + "steps", std::vector<std::string>{"giver_home"}),
       rclcpp::Parameter(prefix + "giver_home.type", "joint"),
       rclcpp::Parameter(prefix + "giver_home.arm", "giver"),
       rclcpp::Parameter(prefix + "giver_home.target",
           std::vector<double>{1.05, 0.0, 0.0, -2.27, 0.0, 0.35, 0.0})});
   auto node = std::make_shared<rclcpp::Node>("cup_right_return_config", options);
-  const auto config = load_config(*node);
+  const auto config = load_test_config(*node);
   const auto & sequence = config.motion_sequences.at("cup_right_return");
   EXPECT_EQ(sequence.giver, "right");
   ASSERT_EQ(sequence.steps.size(), 1u);
@@ -185,29 +202,30 @@ TEST(PlanningConfig, CupRightReturnResolvesTheGiverToTheRightArm) {
 }
 
 TEST(PlanningConfig, TfSpinThreadDefaultsOff) {
-  auto defaults = std::make_shared<rclcpp::Node>("tf_spin_thread_default");
-  EXPECT_FALSE(load_config(*defaults).tf_spin_thread);
-  rclcpp::NodeOptions options;
-  options.parameter_overrides({rclcpp::Parameter("tf_spin_thread", true)});
+  auto defaults = std::make_shared<rclcpp::Node>("tf_spin_thread_default", planning_config_options());
+  EXPECT_FALSE(load_test_config(*defaults).tf_spin_thread);
+  auto options = planning_config_options();
+  add_planning_overrides(options, {rclcpp::Parameter("tf_spin_thread", true)});
   auto node = std::make_shared<rclcpp::Node>("tf_spin_thread_override", options);
-  EXPECT_TRUE(load_config(*node).tf_spin_thread);
+  EXPECT_TRUE(load_test_config(*node).tf_spin_thread);
 }
 
 TEST(PlanningConfig, HeldGripperStartToleranceDefaultsToInherit) {
-  auto defaults = std::make_shared<rclcpp::Node>("held_gripper_default");
-  EXPECT_EQ(load_config(*defaults).held_gripper_start_tolerance, 0.0); // 0 = continuous value
-  rclcpp::NodeOptions options;
-  options.parameter_overrides({rclcpp::Parameter("held_gripper_start_tolerance", .05)});
+  auto defaults = std::make_shared<rclcpp::Node>("held_gripper_default", planning_config_options());
+  EXPECT_EQ(load_test_config(*defaults).held_gripper_start_tolerance, 0.0); // 0 = continuous value
+  auto options = planning_config_options();
+  add_planning_overrides(options, {rclcpp::Parameter("held_gripper_start_tolerance", .05)});
   auto node = std::make_shared<rclcpp::Node>("held_gripper_override", options);
-  EXPECT_EQ(load_config(*node).held_gripper_start_tolerance, .05);
-  rclcpp::NodeOptions negative;
-  negative.parameter_overrides({rclcpp::Parameter("held_gripper_start_tolerance", -.01)});
+  EXPECT_EQ(load_test_config(*node).held_gripper_start_tolerance, .05);
+  auto negative = planning_config_options();
+  add_planning_overrides(negative, {rclcpp::Parameter("held_gripper_start_tolerance", -.01)});
   auto bad = std::make_shared<rclcpp::Node>("held_gripper_negative", negative);
-  EXPECT_THROW(load_config(*bad), std::invalid_argument);
+  EXPECT_THROW(load_test_config(*bad), std::invalid_argument);
 }
 
 Config fixture_config(const std::string & prefix) {
   Config c;
+  c.velocity_scale = c.acceleration_scale = .1;
   c.require_tcp_tf = false;
   c.state_max_age = 0.15;
   c.settle_time = 0.02;

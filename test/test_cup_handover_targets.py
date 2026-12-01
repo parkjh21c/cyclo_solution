@@ -23,7 +23,7 @@ class CupPreparationTest(unittest.TestCase):
         with (SOURCE / 'config/handover.yaml').open() as handle:
             sequences = yaml.safe_load(handle)['handover_demo']['ros__parameters']['motion_sequences']
         self.assertEqual(sequences['cup_left_to_right'],
-                         preparation_steps(LEFT, OPERATIONAL_RIGHT, 0.56))
+                         preparation_steps(LEFT, OPERATIONAL_RIGHT))
         # The continuous insert keeps the giver at cup_ready's left target.
         insert = sequences['cup_left_to_right_continuous']['cup_insert_joint']
         self.assertEqual(insert['left_target'], LEFT)
@@ -35,12 +35,11 @@ class CupPreparationTest(unittest.TestCase):
         step = sequence['cup_ready']
         self.assertEqual(step['type'], 'dual_joint')
         self.assertIs(step['joint_line'], True)
-        for key in ('pipeline', 'planner', 'gripper_target', 'blend_with_next', 'hold_arm', 'hold_tolerance'):
+        for key in ('pipeline', 'planner', 'gripper_target', 'blend_with_next', 'hold_arm', 'hold_tolerance',
+                    'velocity_scale', 'acceleration_scale'):
             self.assertNotIn(key, step)
         self.assertEqual(step['left_target'], LEFT)
         self.assertEqual(step['right_target'], RIGHT)
-        self.assertEqual(step['velocity_scale'], .3)
-        self.assertEqual(step['acceleration_scale'], .3)
         self.assertEqual(step['planning_tolerance'], .0005)
         self.assertEqual(step['tolerance'], 0.017453292519943295)
 

@@ -39,7 +39,7 @@ std::string PickCupConfig::validate(double height) const {
   return {};
 }
 
-PickCupConfig load_pick_config(rclcpp::Node & node) {
+PickCupConfig load_pick_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   PickCupConfig c;
   rcl_interfaces::msg::ParameterDescriptor d;
   d.read_only = true;
@@ -48,14 +48,8 @@ PickCupConfig load_pick_config(rclcpp::Node & node) {
   };
   number("grasp_height", c.grasp_height);
   number("stand_off", c.stand_off);
-  number("speed", c.speed);
-  number("acceleration", c.acceleration);
   number("tcp_forward_offset", c.tcp_forward_offset);
-  number("insert_speed", c.insert_speed);
-  number("insert_acceleration", c.insert_acceleration);
   number("lift_height", c.lift_height);
-  number("lift_speed", c.lift_speed);
-  number("lift_acceleration", c.lift_acceleration);
   number("insert_depth", c.insert_depth);
   number("clear_height", c.clear_height);
   number("approach_yaw_deg", c.approach_yaw_deg);
@@ -67,6 +61,17 @@ PickCupConfig load_pick_config(rclcpp::Node & node) {
   number("insert_drop_tolerance", c.insert_drop_tolerance);
   c.stop_at_pregrasp = node.declare_parameter("pick.stop_at_pregrasp", c.stop_at_pregrasp, d);
   c.continuous_insert = node.declare_parameter("pick.continuous_insert", c.continuous_insert, d);
+  const auto ptp = speeds.resolve("cup_pick.ptp");
+  c.speed = ptp.velocity;
+  c.acceleration = ptp.acceleration;
+  const auto insert = speeds.resolve("cup_pick.insert");
+  c.insert_speed = insert.velocity;
+  c.insert_acceleration = insert.acceleration;
+  const auto lift = speeds.resolve("cup_pick.lift");
+  c.lift_speed = lift.velocity;
+  c.lift_acceleration = lift.acceleration;
+  c.place_carry = speeds.resolve("place.carry");
+  c.place_linear = speeds.resolve("place.lower_retreat");
   return c;
 }
 

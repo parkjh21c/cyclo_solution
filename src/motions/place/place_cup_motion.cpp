@@ -96,8 +96,8 @@ bool PlaceCupMotion::carry() {
   s.type = "joint"; // Same joint line as cup_carry, reversed.
   s.arm = arm_;
   s.target = record_.lifted_joints;
-  s.velocity_scale = .3;
-  s.acceleration_scale = .3;
+  s.velocity_scale = pick_.place_carry.velocity;
+  s.acceleration_scale = pick_.place_carry.acceleration;
   s.tolerance = M_PI / 180;
   s.planning_tolerance = .0005;
   s.timeout = 60;
@@ -111,8 +111,8 @@ bool PlaceCupMotion::linear(const std::string & name, const geometry_msgs::msg::
   s.type = "linear";
   s.arm = arm_;
   s.frame = robot_.planning_frame;
-  s.velocity_scale = pick_.insert_speed;
-  s.acceleration_scale = s.velocity_scale * .25; // Same LIN ratio as the pick.
+  s.velocity_scale = pick_.place_linear.velocity;
+  s.acceleration_scale = pick_.place_linear.acceleration;
   s.timeout = 30;
   const auto & p = pose.position;
   const auto & q = pose.orientation;
@@ -132,7 +132,7 @@ bool PlaceCupMotion::open_gripper() {
   s.duration = 1.0;
   s.timeout = 8;
   s.velocity_scale = config_.gripper_scale;
-  s.acceleration_scale = config_.gripper_scale;
+  s.acceleration_scale = config_.gripper_acceleration;
   phase(s.name);
   return execute_step(s);
 }

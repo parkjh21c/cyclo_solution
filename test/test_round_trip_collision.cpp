@@ -32,6 +32,7 @@ protected:
     scene = std::make_unique<planning_scene::PlanningScene>(model);
     scene->getCurrentStateNonConst().setToDefaultValues();
     config.coordinated_group = "arms";
+    config.velocity_scale = config.acceleration_scale = .1;
     trajectory.joint_trajectory.joint_names = {"right"};
     for (int i = 0; i < 2; ++i) {
       trajectory_msgs::msg::JointTrajectoryPoint point;

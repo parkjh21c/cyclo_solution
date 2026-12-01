@@ -36,10 +36,6 @@ handover_demo:
       grasp_height: 0.124     # Right TCP above the cup bottom at the transfer hold (2026-11-27: right z 0.988,
                               # left hold 8 mm lower, left grasp 0.075).
       hold_duration: 2.0
-      lin_speed: 0.08
-      tilt_speed: 0.50        # Tilt and exact reversed return only.
-      tilt_acceleration: 0.25 # Independent acceleration scale for tilt and return.
-      ptp_speed: 0.40
       hold_tolerance: 0.02    # Right TCP distance from the transfer hold allowed at start.
       inner_length: 0.300     # Basket inside at the rim (ffw_grasp basket_inner_top).
       inner_width: 0.220
@@ -53,17 +49,12 @@ handover_demo:
       sweep_start_shift: 0.075 # Start lip target 7.5 cm left of the basket center (+y).
       sweep_end_shift: -0.11  # End lip target (negative = robot right); was -0.12, the lift
                               # start sometimes grazed the basket (2026-12-01).
-      sweep_speed: 0.3        # pour_lower/pour_sweep_mid/pour_sweep LIN velocity scale.
-      sweep_acceleration: 0.15 # Same steps, LIN acceleration scale.
       sweep_hold: 1.0         # Pause at the sweep end before the lift and return.
       sweep_lift: 0.10        # Least lift while standing the cup up at the end (a direct joint
                               # return from the tilt drags the cup through the basket, 2026-11-30).
                               # Actual lift is max(this, end raise ~0.083); 0.06 -> 0.10 on 2026-12-01.
       sweep_clearance: 0.03   # Lip 3 cm above the wall top (~7 cm above the floor); 0.115 felt
                               # too high. pour_lower brings the tilted lip down to it.
-      sweep_tilt_speed: 1.0   # pour_tilt and pour_lift_mid as joint lines (dense LIN knots were
-                              # slow); pour_lift and the LIN fallbacks use tilt_speed/tilt_acceleration.
-      sweep_tilt_acceleration: 0.5
     motion_sequences:
       # From ai_worker origin/feature-demo:
       # ffw_bringup/config/ffw_sg2_rev1_follower/ffw_sg2_follower_custom_positions.yaml
@@ -92,8 +83,6 @@ handover_demo:
                    -0.1, 0.69, 0.0]
           tolerance: 0.01
           planning_tolerance: 0.001
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           timeout: 45.0
       # head joint
       look_right:
@@ -103,8 +92,6 @@ handover_demo:
           group: head
           joint_names: [head_joint1, head_joint2]
           target: [0.69, -0.26]
-          velocity_scale: 0.3
-          acceleration_scale: 0.3
           timeout: 15.0
 
       look_left:
@@ -114,8 +101,6 @@ handover_demo:
           group: head
           joint_names: [head_joint1, head_joint2]
           target: [0.69, 0.26]
-          velocity_scale: 0.3
-          acceleration_scale: 0.3
           timeout: 15.0
 
       look_middle:
@@ -125,6 +110,4 @@ handover_demo:
           group: head
           joint_names: [head_joint1, head_joint2]
           target: [0.69, 0.0]
-          velocity_scale: 0.3
-          acceleration_scale: 0.3
           timeout: 15.0

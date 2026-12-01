@@ -26,15 +26,15 @@ void CupPourMotion::reset() {
 
 namespace {
 Step lin(const std::string & name, const std::string & arm, const std::string & frame,
-    const geometry_msgs::msg::Pose & pose, double speed, const std::string & type = "linear",
-    double acceleration = 0) {
+    const geometry_msgs::msg::Pose & pose, double speed, double acceleration,
+    const std::string & type = "linear") {
   Step s;
   s.name = name;
   s.type = type;
   s.arm = arm;
   s.frame = frame;
   s.velocity_scale = speed;
-  s.acceleration_scale = acceleration > 0 ? acceleration : type == "linear" ? speed / 4 : speed;
+  s.acceleration_scale = acceleration;
   s.timeout = 60;
   const auto & p = pose.position;
   const auto & q = pose.orientation;
@@ -63,9 +63,9 @@ MotionSequence part(const std::string & arm, std::vector<Step> steps) {
 std::vector<Step> pour_sweep_steps(const PourSweepPlan & plan, size_t angle_index,
     const PourConfig & config, const std::string & arm, const std::string & frame) {
   auto mid = lin("pour_sweep_mid", arm, frame, plan.sweep_mids.at(angle_index),
-      config.sweep_speed, "linear", config.sweep_acceleration);
+      config.sweep_speed, config.sweep_acceleration);
   auto end = lin("pour_sweep", arm, frame, plan.ends.at(angle_index),
-      config.sweep_speed, "linear", config.sweep_acceleration);
+      config.sweep_speed, config.sweep_acceleration);
   constexpr double lip_tolerance = .005;
   mid.point_path = CartesianPointPath{plan.lip_in_tcp, plan.start_lip, plan.mid_lip, lip_tolerance};
   end.point_path = CartesianPointPath{plan.lip_in_tcp, plan.mid_lip, plan.end_lip, lip_tolerance};
@@ -113,7 +113,8 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   back.type = "joint";
   back.arm = arm;
   back.target = start_joints;
-  back.velocity_scale = back.acceleration_scale = pour_.ptp_speed;
+  back.velocity_scale = pour_.return_scale.velocity;
+  back.acceleration_scale = pour_.return_scale.acceleration;
   back.tolerance = M_PI / 180;
   back.planning_tolerance = .0005;
   back.timeout = 60;
@@ -126,19 +127,20 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   const auto plan = plan_pour(tcp->pose, basket->pose, config_.cup_height, pour_, reason);
   if (!plan) return std::nullopt;
   const auto & frame = robot_.planning_frame;
-  std::vector<Step> before = {lin("pour_above", arm, frame, plan->above, pour_.ptp_speed, "pose")};
+  std::vector<Step> before = {lin("pour_above", arm, frame, plan->above,
+      pour_.ptp_speed, pour_.ptp_acceleration, "pose")};
   if (plan->raise > 0) {
-    before.push_back(lin("pour_lower", arm, frame, plan->lowered, pour_.lin_speed));
+    before.push_back(lin("pour_lower", arm, frame, plan->lowered, pour_.lin_speed, pour_.lin_acceleration));
   }
   parts.before = part(arm, before);
   parts.angles.push_back(pour_.angle_deg);
   parts.tilts.push_back(part(arm, {lin("pour_tilt", arm, frame, plan->tilted,
-      pour_.tilt_speed, "linear", pour_.tilt_acceleration)}));
+      pour_.tilt_speed, pour_.tilt_acceleration)}));
   for (size_t i = 0; i < plan->fallbacks.size(); ++i) {
     parts.angles.push_back(pour_.fallback_angles_deg[i]);
     parts.tilts.push_back(
         part(arm, {lin("pour_tilt", arm, frame, plan->fallbacks[i],
-            pour_.tilt_speed, "linear", pour_.tilt_acceleration)}));
+            pour_.tilt_speed, pour_.tilt_acceleration)}));
   }
   Step hold;
   hold.name = "pour_hold";
@@ -148,10 +150,10 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   hold.timeout = pour_.hold_duration + 5;
   parts.hold = hold;
   parts.untilt = lin("pour_untilt", arm, frame, plan->lowered,
-      pour_.tilt_speed, "linear", pour_.tilt_acceleration);
+      pour_.tilt_speed, pour_.tilt_acceleration);
   std::vector<Step> after;
   if (plan->raise > 0) {
-    after.push_back(lin("pour_raise", arm, frame, plan->above, pour_.lin_speed));
+    after.push_back(lin("pour_raise", arm, frame, plan->above, pour_.lin_speed, pour_.lin_acceleration));
   }
   after.push_back(back);
   parts.after = part(arm, after);
@@ -175,20 +177,21 @@ bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::ms
   if (!plan) return false;
   const auto & frame = robot_.planning_frame;
   // The upright cup stays above the walls; pour_tilt lowers the lip while it tilts.
-  parts.before = part(arm, {lin("pour_above", arm, frame, plan->above, pour_.ptp_speed, "pose")});
+  parts.before = part(arm, {lin("pour_above", arm, frame, plan->above,
+      pour_.ptp_speed, pour_.ptp_acceleration, "pose")});
   const double turn = pour_.sweep_tilt_speed, turn_acc = pour_.sweep_tilt_acceleration;
   // Turns are PTP (IK at the goal, a joint line): fast LIN turns broke Pilz joint limits.
   const auto turning = [&](const std::string & name, const geometry_msgs::msg::Pose & pose) {
-    return lin(name, arm, frame, pose, turn, "pose", turn_acc);
+    return lin(name, arm, frame, pose, turn, turn_acc, "pose");
   };
   // Fast: tilt up high below the spill angle, lower the lip straight onto the start target.
   // A joint line straight down to the start dragged the cup through the basket floor.
   auto high_tilt = turning("pour_tilt", plan->high);
   high_tilt.endpoints_only = true;
-  const auto lower = lin("pour_lower", arm, frame, plan->tilted, pour_.sweep_speed, "linear",
+  const auto lower = lin("pour_lower", arm, frame, plan->tilted, pour_.sweep_speed,
       pour_.sweep_acceleration);
   // Safe: one LIN from the upright cup down to the start (slow, robot-tested 2026-11-30).
-  const auto lin_tilt = lin("pour_tilt", arm, frame, plan->tilted, turn, "linear", turn_acc);
+  const auto lin_tilt = lin("pour_tilt", arm, frame, plan->tilted, turn, turn_acc);
   Step hold;
   hold.name = "pour_hold";
   hold.type = "wait";
@@ -200,11 +203,11 @@ bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::ms
   for (size_t i = 0; i < plan->end_angles.size(); ++i) {
     const auto sweep = pour_sweep_steps(*plan, i, pour_, arm, frame);
     // Finish with a straight TCP rise while bringing the cup upright.
-    const auto lift = lin("pour_lift", arm, frame, plan->lifts[i], pour_.tilt_speed, "linear",
+    const auto lift = lin("pour_lift", arm, frame, plan->lifts[i], pour_.tilt_speed,
         pour_.tilt_acceleration);
     const auto after = part(arm, {hold, turning("pour_lift_mid", plan->lift_mids[i]), lift, back});
     const auto safe_after = part(arm,
-        {lin("pour_lift_mid", arm, frame, plan->lift_mids[i], pour_.tilt_speed, "linear",
+        {lin("pour_lift_mid", arm, frame, plan->lift_mids[i], pour_.tilt_speed,
              pour_.tilt_acceleration),
             lift, back});
     std::vector<std::pair<std::vector<Step>, std::string>> chains = {

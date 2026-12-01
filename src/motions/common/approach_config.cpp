@@ -102,7 +102,7 @@ std::string ApproachConfig::validate(const std::string & arm) const {
   return {};
 }
 
-ApproachConfig load_approach_config(rclcpp::Node & node) {
+ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   ApproachConfig c;
   rcl_interfaces::msg::ParameterDescriptor descriptor;
   descriptor.read_only = true;
@@ -118,7 +118,6 @@ ApproachConfig load_approach_config(rclcpp::Node & node) {
   number("max_age", c.max_age);
   number("observation_timeout", c.observation_timeout);
   number("max_position_error", c.max_position_error);
-  number("travel_scale", c.travel_scale);
   number("tcp_roll_limit_deg", c.tcp_roll_limit_deg);
   number("tcp_pitch_limit_deg", c.tcp_pitch_limit_deg);
   number("tcp_pitch_min_deg", c.tcp_pitch_min_deg);
@@ -134,12 +133,8 @@ ApproachConfig load_approach_config(rclcpp::Node & node) {
   number("refine_pitch_step_deg", c.refine_pitch_step_deg);
   number("refine_pitch_ceiling_deg", c.refine_pitch_ceiling_deg);
   number("refine_max_correction", c.refine_max_correction);
-  number("refine_speed", c.refine_speed);
-  number("refine_correction_speed", c.refine_correction_speed);
-  number("refine_correction_acceleration", c.refine_correction_acceleration);
   number("refine_lower_distance", c.refine_lower_distance);
   number("refine_gripper_open", c.refine_gripper_open);
-  number("gripper_scale", c.gripper_scale);
 
   number("refine_clearance", c.refine_clearance);
   number("refine_wait", c.refine_wait);
@@ -155,6 +150,19 @@ ApproachConfig load_approach_config(rclcpp::Node & node) {
       "approach.place_return_sequence", c.place_return_sequence, descriptor);
   c.independent_return =
       node.declare_parameter("demo.independent_return", c.independent_return, descriptor);
+  const auto travel = speeds.resolve("approach.travel");
+  c.travel_scale = travel.velocity;
+  c.travel_acceleration = travel.acceleration;
+  const auto refine = speeds.resolve("approach.refine_pitch");
+  c.refine_speed = refine.velocity;
+  c.refine_acceleration = refine.acceleration;
+  const auto correction = speeds.resolve("approach.refine_correction");
+  c.refine_correction_speed = correction.velocity;
+  c.refine_correction_acceleration = correction.acceleration;
+  const auto gripper = speeds.resolve("approach.gripper");
+  c.gripper_scale = gripper.velocity;
+  c.gripper_acceleration = gripper.acceleration;
+  c.withdraw = speeds.resolve("approach.withdraw");
   return c;
 }
 

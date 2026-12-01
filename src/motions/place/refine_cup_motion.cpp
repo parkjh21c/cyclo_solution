@@ -51,7 +51,7 @@ bool RefineCupMotion::dispatch_refinement(const geometry_msgs::msg::Pose & pose)
   // Cartesian LIN can amplify joint acceleration near difficult arm configurations.
   step.velocity_scale = correction ? config_.refine_correction_speed : config_.refine_speed;
   step.acceleration_scale =
-      correction ? config_.refine_correction_acceleration : step.velocity_scale * .25;
+      correction ? config_.refine_correction_acceleration : config_.refine_acceleration;
   approach_target_.pose = pose;
   return execute_step(step);
 }
@@ -290,7 +290,7 @@ bool RefineCupMotion::open_gripper() {
   release.duration = .6;
   release.timeout = 12;
   release.velocity_scale = config_.gripper_scale;
-  release.acceleration_scale = config_.gripper_scale;
+  release.acceleration_scale = config_.gripper_acceleration;
   phase("OPEN_GRIPPER");
   return execute_step(release);
 }

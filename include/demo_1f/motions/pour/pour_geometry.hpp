@@ -3,7 +3,7 @@
 #include <geometry_msgs/msg/pose.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
 #include <optional>
-#include <rclcpp/rclcpp.hpp>
+#include "demo_1f/runtime/speeds.hpp"
 #include <string>
 #include <vector>
 
@@ -25,8 +25,6 @@ struct PourConfig {
   double axis_behind_tcp{.04};  // Cup axis behind the TCP along the hand heading.
   double grasp_height{.12};     // TCP above the cup bottom.
   double hold_duration{2.0};
-  double lin_speed{.08}, ptp_speed{.4};
-  double tilt_speed{.6}, tilt_acceleration{.3};
   double hold_tolerance{.02};   // TCP distance from the transfer hold pose allowed at start.
   double inner_length{.295}, inner_width{.21}; // Basket inside at the rim (ffw_grasp task).
   double inner_margin{.03};     // Lip target kept this far inside the rim, any basket yaw.
@@ -36,15 +34,20 @@ struct PourConfig {
   double sweep_high_angle_deg{85}; // Fast tilt up high, below the angle that spills.
   double sweep_start_shift{0};     // Start lip target along the direction from the basket center.
   double sweep_end_shift{-.12};    // End lip target; angle_deg and fallbacks are end angles.
-  double sweep_speed{.3}, sweep_acceleration{.15};
   double sweep_hold{1.0};          // Pause at the end before the lift and return.
   double sweep_lift{.06};          // Least TCP rise while standing the cup up at the end.
   double sweep_clearance{.115};    // Lip above the wall top during the sweep.
-  double sweep_tilt_speed{.5}, sweep_tilt_acceleration{.25}; // pour_tilt and the lift.
+  // Loaded from speeds.yaml.
+  double ptp_speed{}, ptp_acceleration{}; // pour_above
+  MotionScale return_scale;
+  double lin_speed{}, lin_acceleration{}; // Round-trip lowering and raising.
+  double tilt_speed{}, tilt_acceleration{};
+  double sweep_speed{}, sweep_acceleration{};
+  double sweep_tilt_speed{}, sweep_tilt_acceleration{}; // pour_tilt and PTP pour_lift_mid.
   std::string validate() const;
 };
 
-PourConfig load_pour_config(rclcpp::Node & node);
+PourConfig load_pour_config(rclcpp::Node & node, const SpeedConfig & speeds);
 
 struct PourPlan {
   geometry_msgs::msg::Pose above, lowered, tilted; // above == lowered when no raise is needed

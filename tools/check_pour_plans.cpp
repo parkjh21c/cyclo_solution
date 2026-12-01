@@ -190,18 +190,18 @@ bool plan(const rclcpp::Node::SharedPtr & node,
 bool plan_joints(const rclcpp::Node::SharedPtr & node,
     const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
     const moveit_msgs::msg::PlanningScene & scene, moveit::core::RobotState & state,
-    const std::vector<double> & target, const std::string & label, double speed) {
+    const std::vector<double> & target, const std::string & label, demo_1f::MotionScale scale) {
   moveit_msgs::msg::RobotState start;
   moveit::core::robotStateToRobotStateMsg(state, start);
   geometry_msgs::msg::Pose unused;
   unused.orientation.w = 1;
-  auto goal = planning_goal(config, scene, start, unused, "PTP", speed, speed);
+  auto goal = planning_goal(config, scene, start, unused, "PTP", scale.velocity, scale.acceleration);
   auto & constraints = goal.request.goal_constraints.front();
   constraints.position_constraints.clear();
   constraints.orientation_constraints.clear();
   const auto & joints = config.arms.at("right").joints;
   std::cout << label << " request=" << goal.request.pipeline_id << "/PTP plan_only=true speed="
-            << speed << " target=";
+            << scale.velocity << " target=";
   for (size_t i = 0; i < joints.size(); ++i) {
     moveit_msgs::msg::JointConstraint joint;
     joint.joint_name = joints[i];
@@ -224,7 +224,7 @@ int check_sweep(const rclcpp::Node::SharedPtr & node,
     std::set<int, std::greater<int>> & remaining) {
   // The upright cup stays raised above the walls; the tilt chain brings the lip down.
   if (!plan(node, client, config, message, state, geometry.above, "pour_above", "PTP",
-          pour.ptp_speed, pour.ptp_speed)) {
+          pour.ptp_speed, pour.ptp_acceleration)) {
     throw std::runtime_error("Approach planning failed; no valid pre-tilt start state");
   }
   for (const auto & name : model->getVariableNames()) {
@@ -302,7 +302,7 @@ int check_sweep(const rclcpp::Node::SharedPtr & node,
         plan(node, client, config, message, lifted, geometry.lifts[i], "pour_lift" + tag, "LIN",
             pour.tilt_speed, pour.tilt_acceleration);
     const bool back = up && plan_joints(node, client, config, message, lifted, home,
-        "pour_return" + tag, pour.ptp_speed);
+        "pour_return" + tag, pour.return_scale);
     std::cout << "sweep" << tag << " result="
               << (back ? "OK" : up ? "RETURN_FAILED" : "LIFT_FAILED") << '\n';
     success = back && success;
@@ -325,9 +325,10 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
   options.use_global_arguments(false).parameter_overrides(values);
   options.start_parameter_services(false).start_parameter_event_publisher(false);
   auto settings = std::make_shared<rclcpp::Node>("pour_plan_settings", options);
-  const auto config = demo_1f::load_config(*settings);
-  const auto approach = demo_1f::load_approach_config(*settings);
-  const auto pour = demo_1f::load_pour_config(*settings);
+  const demo_1f::SpeedConfig speeds(*settings);
+  const auto config = demo_1f::load_config(*settings, speeds);
+  const auto approach = demo_1f::load_approach_config(*settings, speeds);
+  const auto pour = demo_1f::load_pour_config(*settings, speeds);
   for (const auto & name : settings->list_parameters({}, 0).names) {
     if (!snapshot.count(name)) throw std::runtime_error("Live configuration lacks " + name);
   }
@@ -535,9 +536,9 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
   auto client = rclcpp_action::create_client<Move>(node, config.move_group_action);
   if (!client->wait_for_action_server(10s)) throw std::runtime_error("MoveGroup unavailable");
   if (!plan(node, client, config, message, state, geometry->above, "pour_above", "PTP",
-          pour.ptp_speed, pour.ptp_speed) ||
+          pour.ptp_speed, pour.ptp_acceleration) ||
       (geometry->raise > 0 && !plan(node, client, config, message, state, geometry->lowered,
-          "pour_lower", "LIN", pour.lin_speed, pour.lin_speed / 4))) {
+          "pour_lower", "LIN", pour.lin_speed, pour.lin_acceleration))) {
     throw std::runtime_error("Approach planning failed; no valid pre-tilt start state");
   }
   for (const auto & name : model->getVariableNames()) {

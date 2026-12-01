@@ -11,8 +11,6 @@ handover_demo:
     coordinated_pipeline: ompl
     coordinated_planner: RRTConnectkConfigDefault
     gripper_transport: action
-    velocity_scale: 0.15
-    acceleration_scale: 0.15
     planning_time: 5.0
     ompl_planning_attempts: 3
     state_max_age: 1.0
@@ -53,8 +51,6 @@ handover_demo:
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
           joint_line_replan: true
           blend_with_next: true
-          velocity_scale: 0.4
-          acceleration_scale: 0.4
           left_target:
           - -0.18441049
           - 0.83519439
@@ -76,8 +72,6 @@ handover_demo:
           type: dual_joint_gripper
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
           joint_line_replan: true
-          velocity_scale: 0.4
-          acceleration_scale: 0.4
           arm: receiver
           left_target:
           - -0.15855931
@@ -107,8 +101,6 @@ handover_demo:
           target:
           - 0.8
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
         giver_release:
           type: gripper
@@ -116,16 +108,12 @@ handover_demo:
           target:
           - 0.0
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
         retreat_together:
           type: dual_joint
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
           joint_line_replan: true
           timeout: 45.0
-          velocity_scale: 0.4
-          acceleration_scale: 0.4
           left_target:
           - -0.15602401
           - 0.65717678
@@ -159,8 +147,6 @@ handover_demo:
           fallback_pipeline: ompl
           fallback_planner: RRTConnectkConfigDefault
           fallback_attempts: 3
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.05
           timeout: 45.0
           target:
@@ -177,8 +163,6 @@ handover_demo:
           fallback_pipeline: ompl
           fallback_planner: RRTConnectkConfigDefault
           fallback_attempts: 3
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.01
           timeout: 45.0
           target:
@@ -194,8 +178,6 @@ handover_demo:
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
           joint_line_replan: true
           blend_with_next: true
-          velocity_scale: 0.56
-          acceleration_scale: 0.56
           left_target:
           - 0.13507745
           - 0.91394382
@@ -217,8 +199,6 @@ handover_demo:
           type: dual_joint_gripper
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
           joint_line_replan: true
-          velocity_scale: 0.56
-          acceleration_scale: 0.56
           arm: receiver
           left_target:
           - -0.00923237
@@ -248,8 +228,6 @@ handover_demo:
           target:
           - 0.8
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
         giver_release:
           type: gripper
@@ -257,16 +235,12 @@ handover_demo:
           target:
           - 0.0  # full open: menu 7 inserts the right hand around the cup without reopening it
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
         retreat_together:
           type: dual_joint
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
           joint_line_replan: true
           timeout: 45.0
-          velocity_scale: 0.56
-          acceleration_scale: 0.56
           left_target:
           - 0.04107157
           - 0.79646953
@@ -294,8 +268,6 @@ handover_demo:
           fallback_pipeline: ompl
           fallback_planner: RRTConnectkConfigDefault
           fallback_attempts: 3
-          velocity_scale: 0.49
-          acceleration_scale: 0.49
           tolerance: 0.05
           timeout: 45.0
           # retreat + (.95,.5,.5,.95,.5,.5,.5) of the way home: no joint reverses, ~60 mm from demo_table
@@ -314,8 +286,6 @@ handover_demo:
           fallback_pipeline: ompl
           fallback_planner: RRTConnectkConfigDefault
           fallback_attempts: 3
-          velocity_scale: 0.49
-          acceleration_scale: 0.49
           tolerance: 0.01
           timeout: 45.0
           target:
@@ -333,8 +303,6 @@ handover_demo:
         giver_home:
           type: joint
           arm: giver
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.01
           timeout: 45.0
           target:
@@ -356,8 +324,6 @@ handover_demo:
         left_home_via:
           type: joint
           arm: left
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.05
           timeout: 45.0
           target:
@@ -371,8 +337,6 @@ handover_demo:
         left_home:
           type: joint
           arm: left
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.01
           timeout: 45.0
           target:
@@ -393,8 +357,6 @@ handover_demo:
         left_lift_via:
           type: joint
           arm: left
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.05
           timeout: 45.0
           target:
@@ -408,8 +370,6 @@ handover_demo:
         left_home:
           type: joint
           arm: left
-          velocity_scale: 0.35
-          acceleration_scale: 0.35
           tolerance: 0.01
           timeout: 45.0
           target:
@@ -424,7 +384,7 @@ handover_demo:
       cup_left_to_right:
         # One joint line for both arms, no right via (2026-11-23, basket lowered since the via was added).
         # Previous: cup_ready_via (right via [1.57, 0, 0, -2.8, 0, 0, 0], blended) + cup_ready (hold_arm: left).
-        # 2026-11-24: right ready 80 mm behind the insert pose (was 200 mm), speed 0.3 -> 0.4.
+        # 2026-11-24: right ready 80 mm behind the insert pose (was 200 mm).
         # 2026-11-27: right 12 mm lower (TCP z 1.000 -> 0.988, cup Z ~120 mm; scripts/shift_cup_receiver_height.py).
         # Before: right_target [-0.16152563, -0.58901731, 0.45633236, -1.45799409, -0.6106615, -0.19015171, 1.25868023],
         # continuous [-0.19872184, -0.47642001, 0.54535301, -1.50014605, -0.51284845, -0.12609283, 1.12535801]
@@ -436,8 +396,6 @@ handover_demo:
         cup_ready:
           type: dual_joint
           joint_line: true
-          velocity_scale: 0.56
-          acceleration_scale: 0.56
           tolerance: 0.017453292519943295
           planning_tolerance: 0.0005
           timeout: 60.0
@@ -466,8 +424,6 @@ handover_demo:
           type: dual_joint
           joint_line: true
           hold_arm: left
-          velocity_scale: 0.28
-          acceleration_scale: 0.28
           tolerance: 0.017453292519943295
           planning_tolerance: 0.0005
           timeout: 30.0
@@ -495,8 +451,6 @@ handover_demo:
           type: linear
           frame: base_link
           arm: receiver
-          velocity_scale: 0.11
-          acceleration_scale: 0.03
           timeout: 30.0
           target:
           - 0.38
@@ -513,8 +467,6 @@ handover_demo:
           target:
           - 0.8
           duration: 1.0
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
       cup_left_to_right_release:
         steps:
@@ -526,14 +478,10 @@ handover_demo:
           target:
           - 0.0
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
         cup_retreat:
           type: linear
           frame: base_link
-          velocity_scale: 0.21  # 2026-11-26: x1.4 (was 0.15/0.1; 2026-11-24 0.06/0.015, 4.2 s)
-          acceleration_scale: 0.14
           timeout: 30.0
           arm: giver
           target:
@@ -556,8 +504,6 @@ handover_demo:
           target:
           - 0.0
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
       cup_right_to_left_grasp:
         steps:
@@ -567,8 +513,6 @@ handover_demo:
           type: linear
           frame: base_link
           arm: receiver
-          velocity_scale: 0.14  # 2026-11-26: x1.4 (was 0.1/0.05); into the held cup, kept gentler
-          acceleration_scale: 0.07
           timeout: 30.0
           target:
           - 0.38
@@ -585,8 +529,6 @@ handover_demo:
           target:
           - 0.8
           duration: 1.0
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
       cup_right_to_left_release:
         steps:
@@ -600,15 +542,11 @@ handover_demo:
           target:
           - 0.0
           duration: 0.6
-          velocity_scale: 1.0
-          acceleration_scale: 1.0
           timeout: 12.0
         cup_retreat:
           type: linear
           frame: base_link
           arm: giver
-          velocity_scale: 0.21  # 2026-11-26: x1.4 (was 0.15/0.1; 2026-11-24 0.08/0.02, 4.7 s)
-          acceleration_scale: 0.14
           timeout: 30.0
           target:
           - 0.38
@@ -621,8 +559,6 @@ handover_demo:
         giver_via:
           type: joint
           arm: giver
-          velocity_scale: 0.42
-          acceleration_scale: 0.42
           tolerance: 0.05
           timeout: 60.0
           target:
@@ -636,8 +572,6 @@ handover_demo:
         giver_home:
           type: joint
           arm: giver
-          velocity_scale: 0.42
-          acceleration_scale: 0.42
           tolerance: 0.01
           timeout: 60.0
           target:

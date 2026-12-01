@@ -3,6 +3,7 @@
 
 Never sends motion goals. Run with the robot at the initial pose and the cup measured
 (VALID_INIT). Merge the output under handover_demo.ros__parameters.motion_sequences.
+Stage scales are configured separately in config/speeds.yaml.
 Preparation output uses one dual_joint joint-line stage for both arms (no planner, no via).
 Generation-time IK diagnostics are not an attached-cup simultaneous-path validation.
 Usage: python3 generate_cup_handover_targets.py CUP_X CUP_Y RIM_Z --output /tmp/cup_handover.yaml
@@ -102,12 +103,11 @@ class RosDumper(yaml.SafeDumper):
         return True
 
 
-def preparation_steps(left, right, speed=0.3):
+def preparation_steps(left, right):
     """One joint-line goal for both arms (no planner, no via); grippers retain their measured positions."""
     return {
         "steps": ["cup_ready"],
-        "cup_ready": {"type": "dual_joint", "joint_line": True, "velocity_scale": speed,
-                      "acceleration_scale": speed, "tolerance": 0.017453292519943295,
+        "cup_ready": {"type": "dual_joint", "joint_line": True, "tolerance": 0.017453292519943295,
                       "planning_tolerance": 0.0005, "timeout": 60.0,
                       "left_target": list(left), "right_target": list(right)},
     }
@@ -127,7 +127,6 @@ def main():
     parser.add_argument("--right-depth", type=float, default=0.01,
                         help="pad center past the cup axis; about 0.027 touches the palm")
     parser.add_argument("--travel", type=float, default=0.12, help="right insert / left retreat")
-    parser.add_argument("--speed", type=float, default=0.3, help="dual_joint velocity/accel scale")
     parser.add_argument("--standoff", type=float,
                         help="override the right pregrasp distance (default: --travel)")
     parser.add_argument("--simultaneous", action="store_true",
@@ -219,20 +218,17 @@ def main():
         left_joints = joints_of(carried, LEFT_JOINTS)
         right_joints = joints_of(ready, RIGHT_JOINTS)
         close = {"type": "gripper", "arm": "receiver", "gripper_wait_only": True,
-                 "target": [0.8], "duration": 1.0, "velocity_scale": 1.0,
-                 "acceleration_scale": 1.0, "timeout": 12.0}
-        release = {"type": "gripper", "arm": "giver", "target": [0.0], "duration": 0.6,
-                   "velocity_scale": 1.0, "acceleration_scale": 1.0, "timeout": 12.0}
-        lin = {"type": "linear", "frame": "base_link", "velocity_scale": 0.06,
-               "acceleration_scale": 0.015, "timeout": 30.0}
+                 "target": [0.8], "duration": 1.0, "timeout": 12.0}
+        release = {"type": "gripper", "arm": "giver", "target": [0.0], "duration": 0.6, "timeout": 12.0}
+        lin = {"type": "linear", "frame": "base_link", "timeout": 30.0}
         insert = {**lin, "arm": "receiver", "target": pose_of(right_hold)}
         # Receiver contact is allowed only between the transfer and the grasp sequences.
         # Both arms in one joint line; the lowered basket no longer needs a right via.
         sequences = {
-            "cup_left_to_right": preparation_steps(left_joints, right_joints, args.speed),
+            "cup_left_to_right": preparation_steps(left_joints, right_joints),
             "cup_left_to_right_grasp": {
                 "steps": ["cup_insert", "receiver_close"],
-                "cup_insert": {**insert, "velocity_scale": 0.08, "acceleration_scale": 0.02},
+                "cup_insert": insert,
                 "receiver_close": close,
             },
             "cup_left_to_right_release": {

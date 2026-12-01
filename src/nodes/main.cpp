@@ -33,7 +33,8 @@ int main(int argc, char ** argv) {
   int exit_code = 0;
   try {
     auto node = std::make_shared<rclcpp::Node>("handover_demo");
-    const auto config = demo_1f::load_config(*node);
+    const demo_1f::SpeedConfig speeds(*node);
+    const auto config = demo_1f::load_config(*node, speeds);
     for (const auto & [name, sequence] : config.motion_sequences) {
       if (!sequence.validation_error.empty()) {
         RCLCPP_WARN(node->get_logger(),
@@ -42,7 +43,7 @@ int main(int argc, char ** argv) {
             sequence.validation_error.c_str());
       }
     }
-    const auto approach_config = demo_1f::load_approach_config(*node);
+    const auto approach_config = demo_1f::load_approach_config(*node, speeds);
     if (approach_config.independent_return) {
       const auto error = demo_1f::independent_return_error(config, approach_config);
       if (!config.smooth_motion || !error.empty()) {
@@ -68,7 +69,7 @@ int main(int argc, char ** argv) {
         config, approach_config, robot_context, trajectory_executor, approach_scene);
     demo_1f::WithdrawCupMotion withdraw_motion(
         config, approach_config, robot_context, trajectory_executor, approach_scene);
-    const auto pick_config = demo_1f::load_pick_config(*node);
+    const auto pick_config = demo_1f::load_pick_config(*node, speeds);
     demo_1f::PickCupMotion pick_motion(
         config, approach_config, pick_config, robot_context, trajectory_executor, approach_scene);
     demo_1f::CupHandoverMotion cup_handover_motion(
@@ -77,7 +78,12 @@ int main(int argc, char ** argv) {
         config, approach_config, robot_context, trajectory_executor, approach_scene, "right");
     demo_1f::PlaceCupMotion place_motion(config, approach_config, pick_config, robot_context,
         trajectory_executor, approach_scene, pick_motion);
-    const auto pour_config = demo_1f::load_pour_config(*node);
+    const auto pour_config = demo_1f::load_pour_config(*node, speeds);
+    if (const auto unused = speeds.unused(*node); !unused.empty()) {
+      std::string names;
+      for (const auto & name : unused) names += " " + name;
+      throw std::invalid_argument("speeds.yaml entries match no step (typo?):" + names);
+    }
     demo_1f::CupPourMotion cup_pour_motion(
         config, approach_config, pour_config, robot_context, trajectory_executor, approach_scene);
     // The same right_return runs beside APPROACH_CUP and PLACE_CUP without matching arrival times.

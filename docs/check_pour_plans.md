@@ -4,7 +4,10 @@
 
 ## Inputs and reuse
 
-- Read all parameters from the running `/handover_demo` (override with `config_node`). Use the existing `load_config`, `load_approach_config`, and `load_pour_config` functions. Missing live parameters and angles other than 130/115/100 are errors; the tool does not change remote parameters or YAML.
+- Read parameters from the running `/handover_demo` (override with `config_node`). The tool resolves the live
+  `speeds.*` parameters, including `speeds.override`, through the same resolver and config loaders as the demo.
+  Missing required live parameters are errors. The tool uses 130°, 115°, and 100° for the round-trip check and
+  the live angles for sweep mode.
 - Call the existing `plan_pour` for the approach and all three tilt poses. The request helper matches the ordinary pose/LIN branch in `src/runtime/execution/moveit_goal.cpp`: group, TCP, pipeline, planning time/attempts, position/orientation tolerances, and speed/acceleration. The helper is separate from the production executor, whose success callbacks can dispatch execution. Future changes to that production branch must be reflected in this helper.
 - Read the live URDF/SRDF from the same parameter snapshot. Require fresh, finite feedback for every independent model joint; non-gripper joints must have a known stationary velocity. Preserve scene attachments, world objects, transforms, octomap, and allowed collision matrix. Require `demo_place_cup` geometry attached to the right TCP (override ID with `attached_cup_id`). No object is attached or moved in the live scene.
 - Require the current TCP to be within the production transfer-hold tolerance. Always plan `pour_above` with PTP, followed by `pour_lower` with LIN when `plan_pour` requires it. Apply each returned final joint position to the complete local robot state, preserving other joints and attached bodies. Check trajectory structure using the existing round-trip validator, and reject a changed planning start.
@@ -17,16 +20,16 @@ targets (at `sweep_clearance` above the wall top), their `clamped` flags, the st
 end-TCP raise. After `pour_above` (the upright cup stays raised above the walls) it freezes the pre-tilt
 state and, for each live end angle (`angle_deg`, then `fallback_angles_deg`) from its own copy of that state:
 
-1. `pour_tilt end_angle=N` (PTP, sweep tilt speed) to `sweep_high_angle_deg` with the lip straight above the start
+1. `pour_tilt end_angle=N` (PTP, `speeds.pour.sweep_tilt_lift_mid`) to `sweep_high_angle_deg` with the lip straight above the start
    target, then `pour_lower end_angle=N` (LIN) down onto the start at `sweep_start_angle_deg`. If the fast chain is
    rejected during planning or validation, retry with one LIN tilt to the start.
-2. `pour_sweep_mid end_angle=N` then `pour_sweep end_angle=N` (LIN, `sweep_speed`/`sweep_acceleration`) through the
+2. `pour_sweep_mid end_angle=N` then `pour_sweep end_angle=N` (LIN, `speeds.pour.sweep_lin`) through the
    middle and right edge of the sweep. Smooth the entire tilt-to-sweep chain and check joint limits, collisions, and
    the lip's distance from its target line and reverse travel. Each lip-path limit is 5 mm.
-3. `pour_lift_mid end_angle=N` (PTP with LIN fallback), then `pour_lift end_angle=N` (LIN, `tilt_speed` and
-   `tilt_acceleration`). The two steps raise the TCP by `max(sweep_lift, end raise)` while bringing the cup upright.
+3. `pour_lift_mid end_angle=N` uses `speeds.pour.sweep_tilt_lift_mid` for PTP. Its LIN fallback and
+   `pour_lift end_angle=N` use `speeds.pour.tilt_lift_lin`. The two steps raise the TCP by `max(sweep_lift, end raise)` while bringing the cup upright.
    The second step checks the straight TCP rise from the planned midpoint before the return.
-4. `pour_return end_angle=N` (joint PTP, `ptp_speed`) to the transfer-hold joints.
+4. `pour_return end_angle=N` (joint PTP, `speeds.pour.return`) to the transfer-hold joints.
 
 Each angle ends with one line `sweep end_angle=N result=OK|CHAIN_FAILED|LIFT_FAILED|RETURN_FAILED`. Exit 0 means every
 end angle plans through the return. The tool uses production smoothing and validation on the tilt-to-sweep chain.
@@ -45,19 +48,11 @@ ros2 param get /handover_demo planning_frame
 
 ## Build and run
 
-These commands are for the user; they were not executed during implementation. The container must already contain the current host baseline, including the earlier round-trip changes. The C++ tool requires a build. No node restart is required; use the existing idle demo and MoveIt services, with the cup already attached at the transfer hold.
+Sync the changed C++ sources, launch files, and YAMLs to `/root/ros2_ws/src/demo_1f` in the demo container.
+Build and install the package so that `config/speeds.yaml` is available in the installed package. Run the check with
+the updated demo idle in the right-hand transfer hold, with the cup attached and MoveIt available.
 
-Host:
-
-```bash
-cd /home/robotis/ai_worker_demo/cyclo_solution
-docker exec docker-demo_1f-1 mkdir -p /root/ros2_ws/src/demo_1f/tools
-docker cp CMakeLists.txt docker-demo_1f-1:/root/ros2_ws/src/demo_1f/CMakeLists.txt
-docker cp tools/check_pour_plans.cpp docker-demo_1f-1:/root/ros2_ws/src/demo_1f/tools/check_pour_plans.cpp
-bash docker/container.sh enter
-```
-
-Container:
+Build in the container:
 
 ```bash
 cd /root/ros2_ws
@@ -65,6 +60,12 @@ source install/setup.bash
 colcon build --base-paths src/demo_1f src/demo_1f/modules/dynamixel_pick/ffw_* \
   --packages-select demo_1f --cmake-args -DBUILD_TESTING=ON
 source install/setup.bash
+```
+
+Launch the updated `full_demo.launch.py` before the check. With the demo at the transfer hold, run this from a second
+terminal in the same container with `install/setup.bash` sourced.
+
+```bash
 set -o pipefail
 ros2 run demo_1f check_pour_plans 2>&1 | tee /tmp/check_pour_plans.log
 ```

@@ -56,7 +56,7 @@ std::string PourConfig::validate() const {
   return {};
 }
 
-PourConfig load_pour_config(rclcpp::Node & node) {
+PourConfig load_pour_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   PourConfig c;
   rcl_interfaces::msg::ParameterDescriptor d;
   d.read_only = true;
@@ -77,10 +77,6 @@ PourConfig load_pour_config(rclcpp::Node & node) {
   number("axis_behind_tcp", c.axis_behind_tcp);
   number("grasp_height", c.grasp_height);
   number("hold_duration", c.hold_duration);
-  number("lin_speed", c.lin_speed);
-  number("tilt_speed", c.tilt_speed);
-  number("tilt_acceleration", c.tilt_acceleration);
-  number("ptp_speed", c.ptp_speed);
   number("hold_tolerance", c.hold_tolerance);
   number("inner_length", c.inner_length);
   number("inner_width", c.inner_width);
@@ -90,13 +86,25 @@ PourConfig load_pour_config(rclcpp::Node & node) {
   number("sweep_high_angle_deg", c.sweep_high_angle_deg);
   number("sweep_start_shift", c.sweep_start_shift);
   number("sweep_end_shift", c.sweep_end_shift);
-  number("sweep_speed", c.sweep_speed);
-  number("sweep_acceleration", c.sweep_acceleration);
   number("sweep_hold", c.sweep_hold);
   number("sweep_lift", c.sweep_lift);
   number("sweep_clearance", c.sweep_clearance);
-  number("sweep_tilt_speed", c.sweep_tilt_speed);
-  number("sweep_tilt_acceleration", c.sweep_tilt_acceleration);
+  const auto above = speeds.resolve("pour.above");
+  c.ptp_speed = above.velocity;
+  c.ptp_acceleration = above.acceleration;
+  const auto lower_raise = speeds.resolve("pour.round_trip_lower_raise");
+  c.lin_speed = lower_raise.velocity;
+  c.lin_acceleration = lower_raise.acceleration;
+  const auto tilt = speeds.resolve("pour.tilt_lift_lin");
+  c.tilt_speed = tilt.velocity;
+  c.tilt_acceleration = tilt.acceleration;
+  const auto sweep = speeds.resolve("pour.sweep_lin");
+  c.sweep_speed = sweep.velocity;
+  c.sweep_acceleration = sweep.acceleration;
+  const auto sweep_turn = speeds.resolve("pour.sweep_tilt_lift_mid");
+  c.sweep_tilt_speed = sweep_turn.velocity;
+  c.sweep_tilt_acceleration = sweep_turn.acceleration;
+  c.return_scale = speeds.resolve("pour.return");
   const auto reason = c.validate();
   if (!reason.empty()) throw std::invalid_argument(reason);
   return c;

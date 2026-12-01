@@ -636,13 +636,13 @@ def main():
             else:
                 label, via = clear[0]
                 print(f"\nclear options: {[c[0] for c in clear]}")
-                print(f"use '{label}' first; add before {args.step} (same arm/speed fields):")
+                print(f"use '{label}' first; add before {args.step} (same arm):")
                 print(yaml.safe_dump({f"{args.step}_via": {
                     "type": "joint", "arm": step.get("arm", "giver"),
-                    "velocity_scale": step.get("velocity_scale", 0.3),
-                    "acceleration_scale": step.get("acceleration_scale", 0.3),
                     "tolerance": 0.05, "timeout": step.get("timeout", 60.0),
                     "target": [round(v, 6) for v in via]}}, sort_keys=False))
+                print(f"Set speeds.sequences.{args.sequence}.{args.step}_via in config/speeds.yaml "
+                      "to match the target step's scales.")
         if args.via_search:  # Report clearance separately from all-link validity.
             clearance_table(node, scene, start, names, arm, current, target, clear,
                             first is None, args.samples)

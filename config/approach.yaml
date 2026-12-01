@@ -25,7 +25,6 @@ handover_demo:
       fixed_pose: true
       tcp_pitch_deg: 40.0 # Fixed-pose downward pitch; within tcp_pitch_min_deg..tcp_pitch_limit_deg.
       forward_offset: 0.025 # TCP target pushed this far along the hand heading (held cell sits behind the tip).
-      travel_scale: 0.4
       other_arm_return_sequence: right_return # handover.yaml sequence run with the approach; "" = off
       place_return_sequence: cup_right_return # Right return beside menu 0 PLACE_CUP; "" = right_return
       max_position_error: 0.15
@@ -37,12 +36,8 @@ handover_demo:
       refine_pitch_ceiling_deg: 75.0
       refine_search_timeout: 15.0
       refine_max_correction: 0.12
-      refine_speed: 0.06
-      refine_correction_speed: 0.20
-      refine_correction_acceleration: 0.12
       refine_lower_distance: 0.03
       refine_gripper_open: 0.3 # 2026-11-26: half open (69 mm) drops the cell; was 0.0
-      gripper_scale: 1.0
       refine_clearance: 0.05
       refine_wait: 3.0
       refine_view_wait: 1.0

@@ -662,7 +662,8 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
   node_options.use_global_arguments(false).parameter_overrides(values);
   node_options.start_parameter_services(false).start_parameter_event_publisher(false);
   auto settings = std::make_shared<rclcpp::Node>("return_compare_settings", node_options);
-  const auto config = demo_1f::load_config(*settings);
+  const demo_1f::SpeedConfig speeds(*settings);
+  const auto config = demo_1f::load_config(*settings, speeds);
   for (const auto & name : settings->list_parameters({}, 0).names) {
     if (!snapshot.count(name)) throw std::runtime_error("Live configuration lacks " + name);
   }
@@ -800,7 +801,7 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
   } else {
     ik_client = node->create_client<moveit_msgs::srv::GetPositionIK>("/compute_ik");
     if (!ik_client->wait_for_service(10s)) throw std::runtime_error("/compute_ik unavailable");
-    const auto approach = demo_1f::load_approach_config(*settings);
+    const auto approach = demo_1f::load_approach_config(*settings, speeds);
     if (!approach.fixed_pose) std::cout << "WARNING approach.fixed_pose is false; the tool uses the fixed pose\n";
     // Cup BODY (cup middle): the scene cup the last approach registered, or --cup.
     const std::string cup_id = "demo_place_cup";

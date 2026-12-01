@@ -98,8 +98,9 @@ colcon build --base-paths /root/ros2_ws/src/demo_1f /root/ros2_ws/src/demo_1f/mo
   --packages-select demo_1f --cmake-args -DBUILD_TESTING=OFF
 ```
 
-설정 YAML만 바뀐 경우에는 설치본(`/root/ros2_ws/install/<패키지>/share/<패키지>/config/`)에 복사하고
-launch를 다시 시작하면 됩니다.
+이미 설치된 설정 YAML만 바뀐 경우에는 설치본(`/root/ros2_ws/install/<패키지>/share/<패키지>/config/`)에
+복사하고 launch를 다시 시작하면 됩니다. `speeds.yaml`을 처음 배포할 때는 변경된 소스·설정을 컨테이너에 복사하고
+`colcon build`로 설치한 뒤 launch를 다시 시작합니다.
 
 # SG2 demo_1f
 
@@ -119,6 +120,14 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
 - `/place_cup`: 왼손이 컵을 집었던 자리에 다시 세우고 열린 손을 뺀 채 정지 (메뉴 `0`).
   `demo.independent_return: true`이면 오른팔은 동시에 `approach.place_return_sequence`(`cup_right_return`,
   경유 없는 관절 직선)로 초기 자세에 돌아갑니다. 메뉴 `4`의 오른팔 복귀는 via_2를 지나는 `right_return` 그대로입니다.
+
+단계별 속도·가속도 배율은 `config/speeds.yaml`에서 조정합니다. `speeds.override`(기본 1.0)를
+각 배율에 곱한 뒤 1.0을 상한으로 적용합니다. 시퀀스에서 생략한 배율은 `speeds.default`를 사용합니다.
+개별 배율이 1.0을 넘거나, 어떤 단계에도 쓰이지 않는 항목(이름 오타)이 있으면 노드가 시작하지 않습니다.
+`steps`에서 빠진 채 `motion_sequences`에 정의만 된 단계의 항목은 허용합니다.
+`handover.launch.py`와 `full_demo.launch.py`의 `speeds_config` 인자로 이 파일을 지정할 수 있습니다.
+관절의 물리적 상한은 `config/sg2_joint_limits.yaml`에서 정하며 jerk에는 단계 배율을 적용하지 않습니다.
+배율을 높일 때도 컵 집기·보정·붓기의 기존 단계별 설정 검사가 적용됩니다.
 
 로봇·카메라 bringup과 Zenoh router는 기존 컨테이너에서 실행합니다.
 이 컨테이너는 들어가도 자동으로 로봇을 움직이지 않습니다.
@@ -169,7 +178,8 @@ ros2 action send_goal /handover demo_1f/action/Handover \
 ```
 
 양팔 접근 → 받는 손 열고 접근 → 받는 손 닫기 → 주는 손 열기 → 양팔 후퇴 순서입니다.
-현재 `handover.yaml`의 속도·가속도 스케일은 0.40입니다. 연속 팔 이동 구간은
+연속 팔 이동에는 `speeds.sequences.left_to_right`의 0.40과 `speeds.sequences.right_to_left`의 0.56을
+각각 속도·가속도 배율로 사용합니다. 연속 팔 이동 구간은
 MoveIt 계획을 이어 시간 재계산하며, 그리퍼 인계 단계는 순서를 지킵니다.
 시퀀스 성공은 센서로 물체 인계를 확인했다는 뜻은 아닙니다.
 받는 손의 `receiver_close`는 `gripper_wait_only: true`로 닫힘 목표각 검사를 생략합니다.
@@ -362,7 +372,7 @@ ros2 action send_goal /approach_cup demo_1f/action/ApproachCup \
 | 컵 충돌 모델 | BODY Z를 중간 높이로 가정, 모델 입구는 Z+6.75cm |
 | 수평 충돌 범위 | 측정한 입구 바깥 반지름 `scene_radius`(0.0425m) + 관측 불확실성(최대 `scene_margin` 0.01m). BODY 오차는 게이트상 0.05m 이상이라 손목 초기·헤드 모두 상한 0.01이 적용됨 (헤드는 사용하지 않음) |
 | TCP 롤·피치 | 몸체 기준 roll ±10°, pitch 아래쪽 20~60°, yaw 정면~안쪽 90° |
-| 속도 | 접근 0.3 |
+| 속도·가속도 배율 | `speeds.approach.travel` (0.4/0.4) |
 
 중간 높이 가정은 사용자가 선택한 테스트 가정이며 실제 입구 측정이 아닙니다.
 TF는 촬영 시각의 좌표계를 변환할 뿐 표면점을 컵 중심으로 바꾸지 않습니다.
@@ -423,6 +433,7 @@ src/
     pick/                    PickCupMotion, 파지 전 목표 기하·설정
   runtime/
     config.cpp               로봇/핸드오버 설정 로딩·검증
+    speeds.cpp               단계별 속도·가속도 배율 로딩
     state/                   관절 피드백, 컵 관측·헤드 위치 추적, TF, 상태 공유
     execution/               실행 수명, MoveIt 목표, 경로 준비, 그리퍼, 완료 판정
     geometry/                TCP 각도 계산
@@ -582,12 +593,12 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
   이동 중 방향은 고정하지 않으며, 실패 시 충돌 검사를 해제하지 않습니다.
 - 중심 보정 계획은 처음 3초, 이후 최대 두 번 각각 5초 재시도합니다. 마지막 시도는 경로 여유 6cm를 사용합니다.
   계획·실행 궤적이 없는 계획 시간 초과만 재시도하며, 관절 정지 및 시작 위치 유지를 다시 확인합니다.
-  실제 실행 실패나 취소는 재시도하지 않습니다. 관찰 pitch 속도 비율은 `refine_speed: 0.06`입니다.
+  실제 실행 실패나 취소는 재시도하지 않습니다. 관찰 pitch 배율은 `speeds.approach.refine_pitch`(0.06/0.015)입니다.
 - 최종 목표를 확보한 뒤의 가림은 저장한 짧은 보정을 취소하지 않습니다.
   중심 보정과 3cm 하강을 하나의 OMPL 이동으로 실행한 뒤 그리퍼를 0.0으로 엽니다.
   이동 실패·취소 시 열기 명령을 보내지 않습니다.
-  `refine_correction_speed: 0.20`, `refine_correction_acceleration: 0.12`,
-  `refine_lower_distance: 0.03`, `refine_gripper_open: 0.0`으로 조정합니다.
+  보정 배율은 `speeds.approach.refine_correction`(0.20/0.12)에 있습니다.
+  하강 거리와 열림 위치는 `approach.refine_lower_distance`와 `approach.refine_gripper_open`에서 조정합니다.
   출발·목표 TCP는 측정 입구보다 최소 1.5cm 위여야 하며 경로 상자의 아래쪽만 이 높이로 제한하며 X/Y 및 위쪽 여유는 기본 4cm로 유지합니다. 충돌 검사를 유지합니다.
   셀 파지 오프셋·셀 충돌 형상은 아직 반영하지 않습니다.
   손 빼기는 별도 `/withdraw_cup` 액션으로 실행합니다(메뉴에서는 제거). `demo.withdraw_cup: true`인
@@ -596,7 +607,7 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
   각 손을 따로 미리보기합니다. 컵 재인식 없이
   현재 TCP 방향을 유지한 채 세계 좌표 Z로 10cm 상승하고,
   TCP 정면의 반대(+TCP Z)로 8cm 후퇴합니다. 두 구간은 충돌 검사되는 Pilz LIN이며
-  속도는 `refine_correction_speed`, 가속도는 그 값의 1/4을 사용합니다.
+  두 구간의 배율은 `speeds.approach.withdraw`(0.20/0.05)입니다.
   후퇴 방향이 아래를 향하면 중단합니다. 이동 실패·취소 시 다음 구간을 실행하지 않습니다.
   `5`번은 셀 놓기까지만 수행합니다. 수동 테스트는 `5` → `6`(컵 잡기) 순서입니다.
   `withdraw_cup`을 켠 `d` 전체 데모는 놓기 후 `WITHDRAW_CUP` → `PICK_CUP` 순서로 실행합니다.
@@ -626,7 +637,7 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
 `/handover_cup`(`arm: left` = 컵을 든 손)은 기존 DYNAMIXEL 핸드오버처럼 YAML 시퀀스를 실행합니다.
 `handover.yaml`의 `motion_sequences`에 세 시퀀스가 필요합니다.
 
-- `cup_left_to_right`: 컵을 든 왼손과 오른손 대기 자세. 현재 설정은 `cup_ready` 한 단계로, 왼손(컵을 든 채 넘김 자세)과 오른손(잡는 위치 8cm 뒤)이 `dual_joint` 관절 직선 하나로 동시에 움직입니다(경유 없음, 속도 0.4, 2026-11-24. 이전 20cm·0.3).
+- `cup_left_to_right`: 컵을 든 왼손과 오른손 대기 자세. 현재 설정은 `cup_ready` 한 단계로, 왼손(컵을 든 채 넘김 자세)과 오른손(잡는 위치 8cm 뒤)이 `dual_joint` 관절 직선 하나로 동시에 움직입니다(경유 없음, 배율은 `speeds.sequences.cup_left_to_right.cup_ready`의 0.56/0.56).
   `scripts/right_ready_check.py`는 왼손이 넘김 자세에 멈춰 있는 옛 순차 흐름 기준입니다(그때 0.12는 경로가 컵·왼손과 충돌, 0.20·0.25 통과).
   지금의 동시 이동 경로는 런타임 smoothed path 충돌 검사가 판정합니다.
   양팔 동시 Pilz PTP(`dual_joint` + `pipeline`/`planner`)는 2026-11-11 시험에서 `MoveIt error 99999`로 계획에
@@ -637,7 +648,7 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
   컵 충돌을 검사합니다.
 - `cup_left_to_right_release`: `giver_release`(왼손 열기) → `cup_retreat`(왼손 `linear` 후퇴).
 - `cup_left_to_right_continuous`: `cup_insert_joint` 한 단계. 오른손 삽입 자세의 IK 관절값(`dual_joint`, `hold_arm: left`,
-  속도 0.2). `left_target`은 `cup_ready`와 같아야 합니다.
+  `speeds.sequences.cup_left_to_right_continuous.cup_insert_joint`의 0.28/0.28). `left_target`은 `cup_ready`와 같아야 합니다.
 
 연속 경로(`cup_handover_continuous: true`, 기본 설정): 오른손이 대기 자세에서 멈추지 않습니다.
 `CUP_CONTINUOUS_SCENE`(오른손-컵 접촉 허용)을 먼저 적용하고, `cup_ready` → `cup_insert_joint`를 smoothed path 하나로
@@ -646,8 +657,8 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
 성공하면 `_grasp`에서 `cup_insert`를 빼고 `receiver_close`만 실행합니다.
 양팔이 움직이기 전에 거절되면 `CUP_CONTACT_REVOKE_SCENE`(접촉 다시 금지) 후 위의 단계별 흐름으로 돌아갑니다
 (로그 `Cup handover falls back to separate steps`). 움직인 뒤 실패하면 그대로 실패합니다.
-`generate_cup_handover_targets.py`는 `cup_insert_joint`를 만들지 않고 `cup_ready`를 속도 0.3으로 출력하므로,
-다시 생성하면 연속 경로 값을 직접 맞춰야 합니다.
+`generate_cup_handover_targets.py`로 `cup_ready`의 목표를 다시 생성하면 연속 삽입에 쓰는
+`cup_insert_joint` 관절값을 직접 맞춰야 합니다. 각 단계 배율은 `config/speeds.yaml`에서 관리합니다.
 
 두 시퀀스 사이에 MoveIt 컵 모델을 옮깁니다(`CUP_DETACH`: 왼손에서 분리, `CUP_ATTACH`: 오른손에 부착,
 왼손 손가락·손바닥과의 접촉은 허용). 장면 변경 중 취소하면 부착까지 끝낸 뒤 정지합니다.
@@ -694,9 +705,9 @@ About 2.7 cm the palm (`rh_p12_rn_base`) touches the 5 cm cup model (checked 202
 `PICK_ATTACH` moves `demo_place_cup` from the world to the TCP link (fingers and palm as
 touch links) and allows cup/`demo_pick_table` contact. `PICK_LIFT` raises the TCP by
 `lift_height` (4 cm, same orientation): a Pilz PTP endpoint run as a straight joint line whose
-TCP must stay within `insert_line_tolerance` of the vertical line (`lift_speed`/`lift_acceleration`
-0.3/0.4). Rejected before motion, it
-falls back to Pilz LIN (2026-11-26: LIN once failed on a joint acceleration limit). The action
+TCP must stay within `insert_line_tolerance` of the vertical line. The joint line uses
+`speeds.cup_pick.lift` (0.42/0.56). If rejected before motion, it
+falls back to Pilz LIN with `speeds.cup_pick.insert` (2026-11-26: LIN once failed on a joint acceleration limit). The action
 finishes holding the cup. In the demo (`demo.blend_cup_lift_into_handover`) the lift does not
 stop: it runs on into the cup handover's `cup_ready` + right insert as one path
 (`docs/cup_pick_handover.md`).

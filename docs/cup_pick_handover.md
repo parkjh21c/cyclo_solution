@@ -118,9 +118,10 @@ sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 
 벗어나거나 진행 방향 반대로 5 mm 넘게 움직이면 실행 전에 거부합니다(`Step::point_path`).
 기울어진 끝에서 바로 관절 복귀하면 경로가 컵을 바구니 바닥·경사면으로 끌고 가서(2026-11-30 계획 검사) lift를 넣었고,
 130°를 한 번에 세우는 LIN 목표는 로봇에서 IK 실패(-31)가 나서 두 구간으로 나눴습니다.
-속도: `pour_tilt`(PTP, `endpoints_only`)와 `pour_lift_mid`(PTP)는 `sweep_tilt_speed`/`sweep_tilt_acceleration`(1.0/0.5)
-관절 직선, `pour_lower`와 sweep 두 구간은 `sweep_speed`/`sweep_acceleration`(0.3/0.15) LIN, `pour_lift`와 LIN fallback은
-`tilt_speed`/`tilt_acceleration`(0.5/0.25) LIN입니다(촘촘한 LIN 기울이기는 jerk 제한 때문에 느렸음).
+`config/speeds.yaml`의 `speeds.pour.sweep_tilt_lift_mid`(1.0/0.5)는 `pour_tilt`와 `pour_lift_mid`의 PTP
+관절 직선 및 `pour_tilt`의 LIN 재시도에 적용합니다. `pour_lower`와 sweep 두 LIN 구간은 `speeds.pour.sweep_lin`(0.3/0.15),
+`pour_lift`와 `pour_lift_mid`의 LIN 재시도는 `speeds.pour.tilt_lift_lin`(0.5/0.25)을 사용합니다.
+촘촘한 LIN 기울이기는 jerk 제한 때문에 느렸습니다.
 립 목표는 시작 `sweep_start_shift`(+0.075, 로봇 왼쪽), 끝 `sweep_end_shift`(−0.12), 둘 다 림 안쪽 clamp. 체인이 움직이기 전 실패하면
 같은 각도의 LIN 기울이기(세운 컵에서 시작점까지 LIN 하나)로, 그다음 끝 각도 115°, 100°로 재시도하고, `pour_lift_mid`(PTP)가 움직이기 전 실패하면 LIN `pour_lift_mid` + `pour_lift`로 한 번 더 시도한 뒤 실패합니다(컵은 바구니 위에 기울어진 채;
 립이 낮아 제자리 세우기는 컵 바닥이 바구니 바닥에 닿으므로 fallback 없음). lift 뒤 `pour_return` 실패도 그대로 실패입니다.
@@ -147,11 +148,11 @@ sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 
 - 원본과 복귀가 정확한 시간 역전인지 확인한 뒤, 같은 전체 장면·부착 물체·ACM·비이동 관절 상태에서 초기 검사를
   정방향 한 번으로 공유합니다. 유지 후에는 최신 전체 장면으로 복귀 충돌 검사를 다시 합니다.
   복귀에서 IK·MoveGroup·Ruckig를 호출하지 않습니다. 불완전한 미분값, effort, multi-DOF 응답은 거부합니다.
-- 현재 YAML 배율은 `tilt_speed: 0.50`, `tilt_acceleration: 0.25`, `ptp_speed: 0.40`입니다.
+- 왕복 모드의 기울이기와 정확히 역전한 세우기에는 `speeds.pour.tilt_lift_lin`(0.50/0.25)을 적용합니다.
   2026-11-16 실물의 기울이기 3.298초(배율 0.60/0.30)를 약 0.5초 늦추기 위한 조정이며,
-  변경 후 시간은 실측이 필요합니다. 정확한 역전 궤적인 복귀에도 동일하게 적용됩니다.
-  기울이기·세우기는 독립된 tilt 배율, 접근·마지막 관절 복귀는 PTP 배율을 적용합니다.
-  선택적 하강·상승은 `lin_speed: 0.08`과 기존 가속도 `lin_speed / 4`, 유지는 기존 2초를 유지합니다.
+  변경 후 시간은 실측이 필요합니다. 접근과 마지막 관절 복귀는 각각 `speeds.pour.above`와
+  `speeds.pour.return`(각 0.40/0.40)을 사용합니다. 선택적 하강·상승은
+  `speeds.pour.round_trip_lower_raise`(0.08/0.02)를 적용하고 2초 동안 유지합니다.
 - 메뉴 8 요청 수락부터 마지막 복귀 완료까지 15초 이내가 목표입니다. 접근·기울이기·세우기·마지막 복귀 각각 약 3초,
   유지 2초, 계획·검사·전환 약 1초가 초기 예산입니다. 15초 강제 종료나 성공 타이머는 추가하지 않습니다.
   단계별 기존 제한을 유지하며 실제 전체 시간과 실물 적합성은 사용자 로그로 확인합니다.

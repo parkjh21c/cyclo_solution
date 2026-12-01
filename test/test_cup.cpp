@@ -34,8 +34,71 @@ class Environment : public ::testing::Environment {
 
 auto * environment = ::testing::AddGlobalTestEnvironment(new Environment);
 
+ApproachConfig test_approach_config() {
+  ApproachConfig c;
+  c.travel_scale = c.travel_acceleration = .2;
+  c.refine_speed = .06;
+  c.refine_acceleration = .015;
+  c.refine_correction_speed = .20;
+  c.refine_correction_acceleration = .12;
+  c.gripper_scale = c.gripper_acceleration = .15;
+  c.withdraw = {.20, .05};
+  return c;
+}
+
+PickCupConfig test_pick_config() {
+  PickCupConfig c;
+  c.speed = .12;
+  c.acceleration = .4;
+  c.insert_speed = .06;
+  c.insert_acceleration = .015;
+  c.lift_speed = .3;
+  c.lift_acceleration = .4;
+  c.place_carry = {.3, .3};
+  c.place_linear = {.06, .015};
+  return c;
+}
+
+PourConfig test_pour_config() {
+  PourConfig c;
+  c.ptp_speed = c.ptp_acceleration = .4;
+  c.return_scale = {.4, .4};
+  c.lin_speed = .08;
+  c.lin_acceleration = .02;
+  c.tilt_speed = .6;
+  c.tilt_acceleration = .3;
+  c.sweep_speed = .3;
+  c.sweep_acceleration = .15;
+  c.sweep_tilt_speed = .5;
+  c.sweep_tilt_acceleration = .25;
+  return c;
+}
+
+rclcpp::NodeOptions cup_speed_options(std::vector<rclcpp::Parameter> overrides = {}) {
+  std::vector<rclcpp::Parameter> values{rclcpp::Parameter("speeds.override", 1.0)};
+  const auto add = [&](const std::string & key, double velocity, double acceleration) {
+    values.emplace_back("speeds." + key + ".velocity", velocity);
+    values.emplace_back("speeds." + key + ".acceleration", acceleration);
+  };
+  const auto approach = test_approach_config();
+  add("approach.travel", approach.travel_scale, approach.travel_acceleration);
+  add("approach.refine_pitch", approach.refine_speed, approach.refine_acceleration);
+  add("approach.refine_correction", approach.refine_correction_speed, approach.refine_correction_acceleration);
+  add("approach.gripper", approach.gripper_scale, approach.gripper_acceleration);
+  add("approach.withdraw", approach.withdraw.velocity, approach.withdraw.acceleration);
+  const auto pour = test_pour_config();
+  add("pour.above", pour.ptp_speed, pour.ptp_acceleration);
+  add("pour.return", pour.return_scale.velocity, pour.return_scale.acceleration);
+  add("pour.round_trip_lower_raise", pour.lin_speed, pour.lin_acceleration);
+  add("pour.tilt_lift_lin", pour.tilt_speed, pour.tilt_acceleration);
+  add("pour.sweep_lin", pour.sweep_speed, pour.sweep_acceleration);
+  add("pour.sweep_tilt_lift_mid", pour.sweep_tilt_speed, pour.sweep_tilt_acceleration);
+  values.insert(values.end(), overrides.begin(), overrides.end());
+  return rclcpp::NodeOptions().parameter_overrides(values);
+}
+
 TEST(ApproachGeometry, PreservesHeightAndCenterAssumptionWithoutExtraPadding) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   geometry_msgs::msg::Pose body;
   body.position.z = .8;
   body.orientation.w = 1;
@@ -55,13 +118,13 @@ TEST(ApproachGeometry, PreservesHeightAndCenterAssumptionWithoutExtraPadding) {
 }
 
 TEST(ApproachGeometry, RejectsInvalidCupSceneSize) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   EXPECT_TRUE(config.validate("left").empty());
   for (double radius : {0., -.01, .31, std::numeric_limits<double>::quiet_NaN()}) {
     config.scene_radius = radius;
     EXPECT_FALSE(config.validate("left").empty()) << radius;
   }
-  config = ApproachConfig{};
+  config = test_approach_config();
   for (double margin : {-.001, .11, std::numeric_limits<double>::quiet_NaN()}) {
     config.scene_margin = margin;
     EXPECT_FALSE(config.validate("left").empty()) << margin;
@@ -69,7 +132,7 @@ TEST(ApproachGeometry, RejectsInvalidCupSceneSize) {
 }
 
 TEST(ApproachGeometry, RejectsInvalidConfiguration) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   EXPECT_FALSE(config.validate("unknown").empty());
   for (double roll : {-1., 1., 91., std::numeric_limits<double>::quiet_NaN()}) {
     config.tcp_roll_limit_deg = roll;
@@ -78,7 +141,7 @@ TEST(ApproachGeometry, RejectsInvalidConfiguration) {
 }
 
 TEST(ApproachGeometry, AcceptsOnlyKnownCupSources) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   for (const std::string source : {"head", "wrist_left_init"}) {
     config.cup_source = source;
     EXPECT_TRUE(config.validate("left").empty()) << source;
@@ -117,7 +180,7 @@ TEST(HeadCupTracking, SavesOnlyConfiguredSource) {
 }
 
 TEST(ApproachGeometry, LowersTargetWithoutMovingCupCollisionGeometry) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   config.offset_z = -.05;
   config.forward_offset = 0; // The heading shift has its own test.
   geometry_msgs::msg::Pose body;
@@ -144,7 +207,7 @@ TEST(ApproachGeometry, LowersTargetWithoutMovingCupCollisionGeometry) {
 }
 
 TEST(ApproachGeometry, TargetsConfiguredHeadingMirroredForRightHand) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   geometry_msgs::msg::Pose body;
   body.orientation.w = 1;
   std::string reason;
@@ -165,7 +228,7 @@ TEST(ApproachGeometry, TargetsConfiguredHeadingMirroredForRightHand) {
 }
 
 TEST(ApproachGeometry, FixedPosePitchAndForwardOffsetAreValidated) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   config.tcp_pitch_min_deg = 20;
   config.tcp_pitch_limit_deg = 60;
   EXPECT_TRUE(config.validate("left").empty());
@@ -187,25 +250,24 @@ TEST(ApproachGeometry, FixedPosePitchAndForwardOffsetAreValidated) {
 }
 
 TEST(ApproachGeometry, FixedPoseParametersLoadReadOnly) {
-  rclcpp::NodeOptions options;
-  options.parameter_overrides({rclcpp::Parameter("approach.fixed_pose", false),
+  const auto options = cup_speed_options({rclcpp::Parameter("approach.fixed_pose", false),
       rclcpp::Parameter("approach.tcp_pitch_deg", 30.0),
       rclcpp::Parameter("approach.forward_offset", .01)});
   auto node = std::make_shared<rclcpp::Node>("approach_fixed_pose_config", options);
-  const auto config = load_approach_config(*node);
+  const auto config = load_approach_config(*node, SpeedConfig(*node));
   EXPECT_FALSE(config.fixed_pose);
   EXPECT_DOUBLE_EQ(config.tcp_pitch_deg, 30.0);
   EXPECT_DOUBLE_EQ(config.forward_offset, .01);
   EXPECT_TRUE(node->describe_parameter("approach.fixed_pose").read_only);
-  auto defaults = std::make_shared<rclcpp::Node>("approach_fixed_pose_defaults");
-  const auto loaded = load_approach_config(*defaults);
+  auto defaults = std::make_shared<rclcpp::Node>("approach_fixed_pose_defaults", cup_speed_options());
+  const auto loaded = load_approach_config(*defaults, SpeedConfig(*defaults));
   EXPECT_TRUE(loaded.fixed_pose);
   EXPECT_DOUBLE_EQ(loaded.tcp_pitch_deg, 40.0);
   EXPECT_DOUBLE_EQ(loaded.forward_offset, .025);
 }
 
 TEST(ApproachGeometry, FixedPoseShiftsAlongTheHeadingAndMatchesTheGoalBands) {
-  ApproachConfig config; // approach.yaml ranges.
+  ApproachConfig config = test_approach_config(); // approach.yaml ranges.
   config.tcp_roll_limit_deg = 10;
   config.tcp_pitch_min_deg = 20;
   config.tcp_pitch_limit_deg = 60;
@@ -237,7 +299,7 @@ TEST(ApproachGeometry, FixedPoseShiftsAlongTheHeadingAndMatchesTheGoalBands) {
 }
 
 TEST(ApproachGeometry, RejectsInconsistentMinimumPitch) {
-  ApproachConfig config;
+  ApproachConfig config = test_approach_config();
   config.tcp_pitch_limit_deg = 60;
   config.tcp_pitch_min_deg = 20;
   EXPECT_TRUE(config.validate("left").empty());
@@ -365,7 +427,7 @@ protected:
       a.tcp = node->get_name() + std::string("_") + side + "_tcp";
       robot.arms[side] = a;
     }
-    config = ApproachConfig{};
+    config = test_approach_config();
     config.refine_view_wait = .001;
     config.inner_radius = .08;
     config.observation_timeout = .2;
@@ -562,8 +624,12 @@ protected:
   }
 
   rclcpp::Node::SharedPtr node;
-  Config robot;
-  ApproachConfig config;
+  Config robot = [] {
+    Config c;
+    c.velocity_scale = c.acceleration_scale = .1;
+    return c;
+  }();
+  ApproachConfig config = test_approach_config();
   std::unique_ptr<RobotContext> context;
   Executor executor;
   Scene scene;
@@ -926,6 +992,7 @@ TEST_F(ApproachFixture, RefinementStopsAfterReleaseWithoutWithdrawal) {
 }
 
 TEST_F(ApproachFixture, WithdrawalNeedsNoCupObservationAndKeepsGripperUnchanged) {
+  config.withdraw = {.17, .08};
   tcp_for_refinement("left", .54, 0, .97);
   std::string reason;
   ASSERT_TRUE(withdrawal->start("left", "cup", reason, true));
@@ -935,7 +1002,8 @@ TEST_F(ApproachFixture, WithdrawalNeedsNoCupObservationAndKeepsGripperUnchanged)
   EXPECT_EQ(executor.steps[0].type, "linear");
   EXPECT_NEAR(executor.steps[0].target[0], .54, 1e-9);
   EXPECT_NEAR(executor.steps[0].target[2], 1.07, 1e-9);
-  EXPECT_DOUBLE_EQ(executor.steps[0].velocity_scale, config.refine_correction_speed);
+  EXPECT_DOUBLE_EQ(executor.steps[0].velocity_scale, config.withdraw.velocity);
+  EXPECT_DOUBLE_EQ(executor.steps[0].acceleration_scale, config.withdraw.acceleration);
   EXPECT_FALSE(withdrawal->result().sequence_completed);
   // The second target follows actual settled feedback, not the previous command.
   complete();
@@ -943,6 +1011,8 @@ TEST_F(ApproachFixture, WithdrawalNeedsNoCupObservationAndKeepsGripperUnchanged)
   withdrawal->tick();
   ASSERT_EQ(executor.steps.size(), 2u);
   EXPECT_EQ(executor.steps[1].name, "RETREAT_FROM_CUP");
+  EXPECT_DOUBLE_EQ(executor.steps[1].velocity_scale, config.withdraw.velocity);
+  EXPECT_DOUBLE_EQ(executor.steps[1].acceleration_scale, config.withdraw.acceleration);
   EXPECT_EQ(executor.steps[1].type, "linear");
   EXPECT_NEAR(executor.steps[1].target[0], .459, 1e-9);
   EXPECT_NEAR(executor.steps[1].target[1], .001, 1e-9);
@@ -1300,6 +1370,7 @@ TEST_F(ApproachFixture, PairedReturnStaysAvailableWhenIndependentReturnIsOff) {
 
 TEST_F(ApproachFixture, FixedPoseIsOneFullPosePtpStepWithoutTcpConstraints) {
   config.fixed_pose = true;
+  config.travel_acceleration = .12;
   config.forward_offset = .025;
   ASSERT_TRUE(start("left"));
   advance("OBSERVATION_READY");
@@ -1315,6 +1386,7 @@ TEST_F(ApproachFixture, FixedPoseIsOneFullPosePtpStepWithoutTcpConstraints) {
   EXPECT_FALSE(step.tcp_yaw_inward_only);
   EXPECT_EQ(step.orientation_slack, 0);
   EXPECT_DOUBLE_EQ(step.velocity_scale, config.travel_scale);
+  EXPECT_DOUBLE_EQ(step.acceleration_scale, config.travel_acceleration);
   EXPECT_EQ(step.timeout, 45);
   const auto q = approach_fixed_orientation(config, "left");
   EXPECT_NEAR(step.target[3], q.x, 1e-12);
@@ -1740,7 +1812,7 @@ TEST_F(ApproachFixture, ReplayCannotRefreshObservation) {
 }
 
 TEST(PickGeometry, SideGraspUsesRimHeightAndHorizontalJawOrientation) {
-  PickCupConfig c;
+  PickCupConfig c = test_pick_config();
   geometry_msgs::msg::Point rim;
   rim.x = .6;
   rim.y = .2;
@@ -1756,7 +1828,7 @@ TEST(PickGeometry, SideGraspUsesRimHeightAndHorizontalJawOrientation) {
 }
 
 TEST(PickGeometry, TiltedGraspKeepsPadsOnCupAxisAndJawsLevel) {
-  PickCupConfig c;
+  PickCupConfig c = test_pick_config();
   c.approach_pitch_deg = 15;
   geometry_msgs::msg::Point rim;
   rim.x = .6;
@@ -1782,7 +1854,7 @@ TEST(PickGeometry, TiltedGraspKeepsPadsOnCupAxisAndJawsLevel) {
 TEST_F(ApproachFixture, PickPreviewNeverOpensGripperOrChangesScene) {
   tcp_for_refinement();
   shoulder_for_pick();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, false));
@@ -1796,7 +1868,7 @@ TEST_F(ApproachFixture, PickPreviewNeverOpensGripperOrChangesScene) {
 }
 
 TEST_F(ApproachFixture, PickHeadingIsFixedRegardlessOfStartPose) {
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.approach_yaw_deg = -20;
   pc.approach_pitch_deg = 15;
   for (const double x : {.2, .8}) {
@@ -1818,7 +1890,7 @@ TEST_F(ApproachFixture, PickHeadingIsFixedRegardlessOfStartPose) {
 TEST_F(ApproachFixture, PickApproachStopsAfterOpenAndPregrasp) {
   tcp_for_refinement("left");
   relaxed_pick_arrival = true;
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.stop_at_pregrasp = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -1857,7 +1929,7 @@ TEST_F(ApproachFixture, PickApproachStopsAfterOpenAndPregrasp) {
 TEST_F(ApproachFixture, PickInsertsClosesAttachesAndLifts) {
   tcp_for_refinement("left");
   relaxed_pick_arrival = true;
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -1939,7 +2011,7 @@ protected:
 TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
   tcp_for_refinement("left");
   relaxed_pick_arrival = true;
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   run_pick(pick);
   ASSERT_TRUE(pick.last_pick().has_value());
@@ -1965,9 +2037,13 @@ TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
   EXPECT_EQ(carry.name, "PLACE_CARRY");
   EXPECT_EQ(carry.type, "joint");
   EXPECT_EQ(carry.target, pick.last_pick()->lifted_joints);
+  EXPECT_DOUBLE_EQ(carry.velocity_scale, pc.place_carry.velocity);
+  EXPECT_DOUBLE_EQ(carry.acceleration_scale, pc.place_carry.acceleration);
   const auto & lower = executor.steps[steps + 1];
   EXPECT_EQ(lower.name, "PLACE_LOWER");
   EXPECT_EQ(lower.type, "linear");
+  EXPECT_DOUBLE_EQ(lower.velocity_scale, pc.place_linear.velocity);
+  EXPECT_DOUBLE_EQ(lower.acceleration_scale, pc.place_linear.acceleration);
   EXPECT_NEAR(lower.target[2], insert[2] + pc.place_clearance, 1e-6);
   for (size_t i : {0u, 1u, 3u, 4u, 5u, 6u}) {
     EXPECT_NEAR(lower.target[i], insert[i], 1e-6); // Same spot and hand orientation as the grasp.
@@ -1975,6 +2051,8 @@ TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
   EXPECT_EQ(executor.steps[steps + 2].name, "PLACE_OPEN");
   EXPECT_EQ(executor.steps[steps + 2].target, std::vector<double>{0.0});
   EXPECT_EQ(executor.steps[steps + 3].name, "PLACE_RETREAT");
+  EXPECT_DOUBLE_EQ(executor.steps[steps + 3].velocity_scale, pc.place_linear.velocity);
+  EXPECT_DOUBLE_EQ(executor.steps[steps + 3].acceleration_scale, pc.place_linear.acceleration);
   // The cup model leaves the hand only after the gripper opened.
   EXPECT_EQ(steps_at_scene, 3u);
   ASSERT_EQ(scene.scenes.size(), scenes + 2);
@@ -2000,7 +2078,7 @@ TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
 TEST_F(PlaceFixture, PlaceLowerFailureNeverOpensTheGripper) {
   tcp_for_refinement("left");
   relaxed_pick_arrival = true;
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   run_pick(pick);
   const size_t steps = executor.steps.size(), scenes = scene.scenes.size();
@@ -2024,7 +2102,7 @@ TEST_F(PlaceFixture, PlaceLowerFailureNeverOpensTheGripper) {
 }
 
 TEST_F(PlaceFixture, PlaceNeedsARecordedPick) {
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   PlaceCupMotion place(robot, config, pc, *context, executor, scene, pick);
   std::string reason;
@@ -2035,7 +2113,7 @@ TEST_F(PlaceFixture, PlaceNeedsARecordedPick) {
 
 TEST_F(ApproachFixture, PickFallsBackToClearAndLowerWhenDirectPtpFailsBeforeMotion) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2068,7 +2146,7 @@ TEST_F(ApproachFixture, PickFallsBackToClearAndLowerWhenDirectPtpFailsBeforeMoti
 
 TEST_F(ApproachFixture, PickDoesNotFallBackAfterArmMoved) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2097,7 +2175,7 @@ TEST_F(ApproachFixture, PickDoesNotFallBackAfterArmMoved) {
 TEST_F(ApproachFixture, PickInsertFailureNeverClosesGripper) {
   tcp_for_refinement("left");
   relaxed_pick_arrival = true;
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2124,7 +2202,7 @@ TEST_F(ApproachFixture, PickInsertFailureNeverClosesGripper) {
 TEST_F(ApproachFixture, PickContinuousRunsPregraspAndInsertAsOnePath) {
   tcp_for_refinement("left");
   initial_pose_at_zero();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.continuous_insert = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2184,7 +2262,7 @@ TEST_F(ApproachFixture, PickContinuousRunsPregraspAndInsertAsOnePath) {
 TEST_F(ApproachFixture, PickContinuousFallsBackToStepsWhenRejectedBeforeMotion) {
   tcp_for_refinement("left");
   initial_pose_at_zero();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.continuous_insert = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2228,7 +2306,7 @@ TEST_F(ApproachFixture, PickContinuousOnlyFromTheInitialPose) {
   tcp_for_refinement("left");
   initial_pose_at_zero();
   arm_joint = .1; // Outside the initial pose tolerance.
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.continuous_insert = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2252,7 +2330,7 @@ TEST_F(ApproachFixture, PickContinuousFallsBackWhenTheExecutorRefusesTheBundle) 
   tcp_for_refinement("left");
   executor.sequence_supported = false;
   initial_pose_at_zero();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.continuous_insert = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2274,7 +2352,7 @@ TEST_F(ApproachFixture, PickContinuousFallsBackWhenTheExecutorRefusesTheBundle) 
 
 TEST_F(ApproachFixture, PickLiftFallsBackToLinWhenRejectedBeforeMotion) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2304,7 +2382,7 @@ TEST_F(ApproachFixture, PickLiftFallsBackToLinWhenRejectedBeforeMotion) {
 
 TEST_F(ApproachFixture, PickLiftDoesNotFallBackAfterArmMoved) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2334,7 +2412,7 @@ TEST_F(ApproachFixture, PickLiftDoesNotFallBackAfterArmMoved) {
 TEST_F(ApproachFixture, PickContinuousFailureAfterMotionNeverClosesGripper) {
   tcp_for_refinement("left");
   initial_pose_at_zero();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   pc.continuous_insert = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2396,7 +2474,7 @@ bool right_contact(const moveit_msgs::msg::PlanningScene & s, bool allowed) {
 
 TEST_F(ApproachFixture, PickBlendAllowsReceiverContactThenRunsLiftAndHandoverAsOnePath) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   EXPECT_FALSE(pick.continue_into(blend_handover_steps(), "right")); // Only after start().
@@ -2435,7 +2513,7 @@ TEST_F(ApproachFixture, PickBlendAllowsReceiverContactThenRunsLiftAndHandoverAsO
 
 TEST_F(ApproachFixture, PickBlendWithoutThePlannedLiftEndFails) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2454,7 +2532,7 @@ TEST_F(ApproachFixture, PickBlendWithoutThePlannedLiftEndFails) {
 
 TEST_F(ApproachFixture, PickBlendRejectedBeforeMotionRevokesContactAndLiftsAlone) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2489,7 +2567,7 @@ TEST_F(ApproachFixture, PickBlendRejectedBeforeMotionRevokesContactAndLiftsAlone
 TEST_F(ApproachFixture, PickBlendNotStartedRevokesContactAndLiftsAlone) {
   tcp_for_refinement("left");
   executor.sequence_supported = false; // Nothing starts: the plain lift then falls back to LIN.
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2510,7 +2588,7 @@ TEST_F(ApproachFixture, PickBlendNotStartedRevokesContactAndLiftsAlone) {
 
 TEST_F(ApproachFixture, PickBlendFailureAfterMotionStopsWithoutFallback) {
   tcp_for_refinement("left");
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -2536,7 +2614,7 @@ TEST_F(ApproachFixture, PickBlendFailureAfterMotionStopsWithoutFallback) {
 }
 
 TEST(PickGeometry, InsertKeepsMeasuredOrientationAndGraspHeight) {
-  PickCupConfig c;
+  PickCupConfig c = test_pick_config();
   geometry_msgs::msg::Pose pregrasp;
   tf2::Quaternion hand, axes;
   hand.setRPY(.05, .08, .3);
@@ -3215,7 +3293,7 @@ TEST(PourGeometry, MatchesTheGeneratorAtTheTestedBasket) {
   basket.position.z = .725;
   basket.orientation.z = std::sin(M_PI / 4);
   basket.orientation.w = std::cos(M_PI / 4);
-  PourConfig pc;
+  PourConfig pc = test_pour_config();
   pc.clearance = .05; // The generator run used 5 cm.
   std::string reason;
   const auto plan = plan_pour(tcp, basket, .165, pc, reason);
@@ -3240,7 +3318,7 @@ TEST(PourGeometry, MatchesTheGeneratorAtTheTestedBasket) {
   EXPECT_NEAR(moved->lowered.position.x - plan->lowered.position.x, .05, 1e-9);
   EXPECT_NEAR(moved->lowered.position.y - plan->lowered.position.y, -.02, 1e-9);
   // The default 9 cm keeps the upright cup above the walls: no lowering into the basket.
-  const auto high = plan_pour(tcp, basket, .165, PourConfig{}, reason);
+  const auto high = plan_pour(tcp, basket, .165, test_pour_config(), reason);
   ASSERT_TRUE(high) << reason;
   EXPECT_EQ(high->raise, 0.0);
   EXPECT_NEAR(high->lowered.position.z, plan->lowered.position.z + .04, 1e-9);
@@ -3263,7 +3341,7 @@ TEST(PourGeometry, KeepsTheLipInsideARotatedBasket) {
   basket.position.y = -.264;
   basket.position.z = .727;
   basket.orientation.w = 1;
-  PourConfig pc;
+  PourConfig pc = test_pour_config();
   std::string reason;
   auto plan = plan_pour(tcp, basket, .165, pc, reason);
   ASSERT_TRUE(plan) << reason;
@@ -3330,7 +3408,7 @@ protected:
     }
   }
 
-  PourConfig pc;
+  PourConfig pc = test_pour_config();
 };
 
 TEST_F(CupPourFixture, PoursOverTheMeasuredBasketWithoutSceneChanges) {
@@ -3469,41 +3547,40 @@ TEST_F(CupPourFixture, RejectsWithoutBasketAwayFromHoldOrWithTheLeftHand) {
 }
 
 TEST(PourConfig, IndependentTiltScalesHaveDefaultsAndLoadReadOnlyOverrides) {
-  PourConfig defaults;
+  PourConfig defaults = test_pour_config();
   EXPECT_DOUBLE_EQ(defaults.tilt_speed, .60);
   EXPECT_DOUBLE_EQ(defaults.tilt_acceleration, .30);
   EXPECT_DOUBLE_EQ(defaults.ptp_speed, .40);
   EXPECT_DOUBLE_EQ(defaults.lin_speed, .08);
   EXPECT_DOUBLE_EQ(defaults.hold_duration, 2.0);
-  auto default_node = std::make_shared<rclcpp::Node>("pour_tilt_defaults");
-  const auto loaded = load_pour_config(*default_node);
+  auto default_node = std::make_shared<rclcpp::Node>("pour_tilt_defaults", cup_speed_options());
+  const auto loaded = load_pour_config(*default_node, SpeedConfig(*default_node));
   EXPECT_DOUBLE_EQ(loaded.tilt_speed, defaults.tilt_speed);
   EXPECT_DOUBLE_EQ(loaded.tilt_acceleration, defaults.tilt_acceleration);
-  rclcpp::NodeOptions options;
-  options.parameter_overrides({rclcpp::Parameter("pour.tilt_speed", .23),
-      rclcpp::Parameter("pour.tilt_acceleration", .11),
-      rclcpp::Parameter("pour.ptp_speed", .35)});
+  const auto options = cup_speed_options({rclcpp::Parameter("speeds.pour.tilt_lift_lin.velocity", .23),
+      rclcpp::Parameter("speeds.pour.tilt_lift_lin.acceleration", .11),
+      rclcpp::Parameter("speeds.pour.above.velocity", .35)});
   auto node = std::make_shared<rclcpp::Node>("pour_tilt_override", options);
-  const auto configured = load_pour_config(*node);
+  const auto configured = load_pour_config(*node, SpeedConfig(*node));
   EXPECT_DOUBLE_EQ(configured.tilt_speed, .23);
   EXPECT_DOUBLE_EQ(configured.tilt_acceleration, .11);
   EXPECT_DOUBLE_EQ(configured.lin_speed, defaults.lin_speed);
   EXPECT_DOUBLE_EQ(configured.ptp_speed, .35);
-  EXPECT_TRUE(node->describe_parameter("pour.tilt_speed").read_only);
-  EXPECT_TRUE(node->describe_parameter("pour.tilt_acceleration").read_only);
+  EXPECT_TRUE(node->describe_parameter("speeds.pour.tilt_lift_lin.velocity").read_only);
+  EXPECT_TRUE(node->describe_parameter("speeds.pour.tilt_lift_lin.acceleration").read_only);
 }
 
 TEST(PourConfig, RejectsInvalidTiltScalesDuringValidationAndLoading) {
-  for (const std::string field : {"tilt_speed", "tilt_acceleration"}) {
+  for (const std::string field : {"velocity", "acceleration"}) {
     for (double value : {0., -.1, 1.01, std::numeric_limits<double>::infinity(),
              std::numeric_limits<double>::quiet_NaN()}) {
-      PourConfig config;
-      (field == "tilt_speed" ? config.tilt_speed : config.tilt_acceleration) = value;
+      PourConfig config = test_pour_config();
+      (field == "velocity" ? config.tilt_speed : config.tilt_acceleration) = value;
       EXPECT_FALSE(config.validate().empty()) << field << "=" << value;
-      rclcpp::NodeOptions options;
-      options.parameter_overrides({rclcpp::Parameter("pour." + field, value)});
+      if (value > 1.0 && std::isfinite(value)) continue; // The resolver caps effective scales.
+      const auto options = cup_speed_options({rclcpp::Parameter("speeds.pour.tilt_lift_lin." + field, value)});
       auto node = std::make_shared<rclcpp::Node>("pour_tilt_invalid", options);
-      EXPECT_THROW(load_pour_config(*node), std::invalid_argument);
+      EXPECT_THROW(SpeedConfig{*node}, std::invalid_argument);
     }
   }
 }
@@ -3513,6 +3590,9 @@ TEST_F(CupPourFixture, TiltScalesAreIndependentAndLowerRaiseAndPtpAreUnchanged) 
   pc.clearance = .05;
   pc.tilt_speed = .23;
   pc.tilt_acceleration = .11;
+  pc.ptp_acceleration = .18;
+  pc.lin_acceleration = .026;
+  pc.return_scale = {.31, .28};
   CupPourMotion pour(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pour.start("right", "cup", reason));
@@ -3525,10 +3605,13 @@ TEST_F(CupPourFixture, TiltScalesAreIndependentAndLowerRaiseAndPtpAreUnchanged) 
       EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.tilt_acceleration);
     } else if (step.name == "pour_lower" || step.name == "pour_raise") {
       EXPECT_DOUBLE_EQ(step.velocity_scale, pc.lin_speed);
-      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.lin_speed / 4);
-    } else if (step.name == "pour_above" || step.name == "pour_return") {
+      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.lin_acceleration);
+    } else if (step.name == "pour_above") {
       EXPECT_DOUBLE_EQ(step.velocity_scale, pc.ptp_speed);
-      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.ptp_speed);
+      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.ptp_acceleration);
+    } else if (step.name == "pour_return") {
+      EXPECT_DOUBLE_EQ(step.velocity_scale, pc.return_scale.velocity);
+      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.return_scale.acceleration);
     }
   }
   const std::vector<std::string> expected = {"pour_above", "pour_lower", "pour_tilt",
@@ -3729,7 +3812,7 @@ tf2::Vector3 lip_at(const PourSweepPlan & plan, const geometry_msgs::msg::Pose &
 }
 
 PourConfig sweep_config() {
-  PourConfig pc;
+  PourConfig pc = test_pour_config();
   pc.sweep_enabled = true;
   return pc;
 }
@@ -3797,7 +3880,7 @@ TEST(PourGeometry, SweepClearanceLowersTheLipAndRaisesTheApproach) {
   }
   // The round trip keeps its own clearance.
   const auto trip = plan_pour(hold_pose(), basket, .165, pc, reason);
-  const auto base = plan_pour(hold_pose(), basket, .165, PourConfig{}, reason);
+  const auto base = plan_pour(hold_pose(), basket, .165, test_pour_config(), reason);
   ASSERT_TRUE(trip && base) << reason;
   EXPECT_EQ(trip->tilted, base->tilted);
 }
@@ -3866,7 +3949,7 @@ TEST(PourGeometry, SweepKeepsBothTargetsInsideARotatedBasket) {
 }
 
 TEST(PourGeometry, SweepSettingsDoNotChangeTheRoundTripPlan) {
-  PourConfig off;
+  PourConfig off = test_pour_config();
   auto on = sweep_config();
   on.sweep_end_shift = -.08;
   std::string reason;
@@ -3912,14 +3995,13 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_high_angle_deg = 5; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.fallback_angles_deg = {115, 100}; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.design_angle_deg = 120; })); // Unused in sweep.
-  PourConfig off; // The round trip ignores the sweep angle relations.
+  PourConfig off = test_pour_config(); // The round trip ignores the sweep angle relations.
   off.sweep_start_angle_deg = 150;
   EXPECT_TRUE(off.validate().empty());
-  rclcpp::NodeOptions options;
-  options.parameter_overrides({rclcpp::Parameter("pour.sweep_enabled", true),
+  const auto options = cup_speed_options({rclcpp::Parameter("pour.sweep_enabled", true),
       rclcpp::Parameter("pour.sweep_end_shift", -.1), rclcpp::Parameter("pour.sweep_hold", .5)});
   auto node = std::make_shared<rclcpp::Node>("pour_sweep_override", options);
-  const auto loaded = load_pour_config(*node);
+  const auto loaded = load_pour_config(*node, SpeedConfig(*node));
   EXPECT_TRUE(loaded.sweep_enabled);
   EXPECT_DOUBLE_EQ(loaded.sweep_end_shift, -.1);
   EXPECT_DOUBLE_EQ(loaded.sweep_hold, .5);
@@ -3930,11 +4012,10 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_DOUBLE_EQ(loaded.sweep_tilt_acceleration, .25);
   EXPECT_DOUBLE_EQ(loaded.sweep_high_angle_deg, 85);
   EXPECT_TRUE(node->describe_parameter("pour.sweep_enabled").read_only);
-  rclcpp::NodeOptions bad;
-  bad.parameter_overrides({rclcpp::Parameter("pour.sweep_enabled", true),
+  const auto bad = cup_speed_options({rclcpp::Parameter("pour.sweep_enabled", true),
       rclcpp::Parameter("pour.sweep_start_angle_deg", 140.)});
   auto bad_node = std::make_shared<rclcpp::Node>("pour_sweep_invalid", bad);
-  EXPECT_THROW(load_pour_config(*bad_node), std::invalid_argument);
+  EXPECT_THROW(load_pour_config(*bad_node, SpeedConfig(*bad_node)), std::invalid_argument);
 }
 
 class CupSweepFixture : public CupPourFixture {
@@ -4289,7 +4370,7 @@ TEST_F(CupSweepFixture, PreviewReportsTheSweepEndPose) {
 TEST_F(ApproachFixture, PickCancelledDuringObservationDoesNotOpenGripper) {
   tcp_for_refinement();
   shoulder_for_pick();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
@@ -4304,7 +4385,7 @@ TEST_F(ApproachFixture, ActionDefaultsToPreviewAndRejectsConcurrentRequests) {
   config.observation_timeout = 5;
   HandoverMotion handover(robot, *context, executor);
   shoulder_for_pick();
-  PickCupConfig pc;
+  PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   TaskManager manager(*node,
       *context,
