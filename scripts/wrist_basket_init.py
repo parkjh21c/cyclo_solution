@@ -5,10 +5,12 @@ Same rim fit (ffw_grasp fit_basket), parameter files, camera bias and scene boxe
 DYNAMIXEL pick, so an empty basket is measured too. Updates only while the right arm is still
 at the menu-1 pose (initial_pose_check). Never commands motion.
 """
+import json
 import math
 import os
 from dataclasses import fields, replace
 
+import cv2
 import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
@@ -34,6 +36,7 @@ from tf2_ros import Buffer, TransformListener
 
 BUFFER_SIZE = 30
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+GUIDE_COLORS = {"green": (0, 255, 0), "yellow": (0, 255, 255), "red": (0, 0, 255)}  # BGR
 
 
 def config_file(package, name):
@@ -95,6 +98,11 @@ class WristBasketInit(Node):
         self.debug_turn = math.radians(self.declare_parameter("debug_turn_deg", 10.0).value)
         self.debug_max = self.declare_parameter("debug_max_files", 50).value
         self.debug_count = 0
+        # Placement guide (display only): x y z [m] yaw [deg] of the fixed pour basket.
+        self.guide_target = self.declare_parameter(
+            "guide_target", [0.445, -0.227, 0.724, 90.0]).value
+        self.guide_matched = self.declare_parameter("guide_matched", 0.010).value  # m, green
+        self.guide_near = self.declare_parameter("guide_near", 0.030).value  # m, yellow
         # Log, jump confirmation and scene resend decisions.
         self.state = BasketObserverState(min_move, min_turn, jump_move, jump_turn)
         files = [config_file("ffw_vision", "blue_basket.yaml"),
@@ -117,6 +125,7 @@ class WristBasketInit(Node):
         self.listener = TransformListener(self.buffer, self)
         self.pose_pub = self.create_publisher(PoseStamped, "/demo/basket_pose", LATCHED)
         self.status = self.create_publisher(String, "/wrist_basket_init/status", 1)
+        self.guide_pub = self.create_publisher(String, "/wrist_basket_init/guide", 1)
         self.scene = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
         # First: rclpy runs ready subscriptions in creation order (joints before observations).
         self.create_subscription(JointState, "/joint_states", self.joint_state, 10)
@@ -182,6 +191,7 @@ class WristBasketInit(Node):
                                     debug)
         if basket is None:
             self.report(f"BASKET_NOT_FOUND: {reason}")
+            self.guide(frames[-1][0].header)
             return
         rim = (f" top {debug['top'] * 1000:.1f}mm rim {debug['rim_points']}/"
                f"{debug['blue_points']} pts (-{debug.get('rim_dropped', 0)} stray)"
@@ -204,6 +214,7 @@ class WristBasketInit(Node):
         if not -45.0 <= math.degrees(math.atan2(frame[1, 0], frame[0, 0])) < 135.0:
             frame[:, :2] *= -1.0  # 180 deg about the plane normal.
         yaw = math.degrees(math.atan2(frame[1, 0], frame[0, 0]))
+        self.guide(header, position, yaw)
         cut = f" cut {basket.cut}" if basket.cut else ""
         applied = self.state.accepted
         self.dump(applied, position, frame, yaw, basket, debug, color, depth, plane, info,
@@ -238,6 +249,35 @@ class WristBasketInit(Node):
                 f" moved {'n/a' if moved is None else f'{moved:.1f}'} mm{rim}"
                 f"{' (first after return)' if first else ''}")
         self.update_scene(position, frame)
+
+    def guide(self, header, position=None, yaw=None):
+        """Publish the target rim outline in image pixels, coloured by the measured xy distance."""
+        try:
+            tf = self.buffer.lookup_transform(self.frame, header.frame_id, Time.from_msg(header.stamp))
+        except Exception:  # The next window tries again.
+            return
+        x, y, z, target_yaw = self.guide_target
+        c, s = math.cos(math.radians(target_yaw)), math.sin(math.radians(target_yaw))
+        half_l, half_w = self.task["basket_length"] / 2, self.task["basket_width"] / 2
+        corners = np.array([(x + c * a - s * b, y + s * a + c * b, z + self.task["basket_height"])
+                            for a, b in ((half_l, half_w), (half_l, -half_w),
+                                         (-half_l, -half_w), (-half_l, half_w))])
+        t = tf.transform.translation
+        # Inverse of the measured position: add the bias back, then into the camera frame.
+        camera = (corners + self.bias - (t.x, t.y, t.z)) @ quaternion_matrix(tf.transform.rotation)
+        if camera[:, 2].min() < 0.05:
+            return
+        k, d = np.array(self.info.k, float).reshape(3, 3), np.array(self.info.d, float)
+        pixels, _ = cv2.projectPoints(camera, np.zeros(3), np.zeros(3), k, d if d.size else None)
+        color, label = "red", "no basket"
+        if position is not None:
+            off = math.hypot(position[0] - x, position[1] - y)
+            color = ("green" if off <= self.guide_matched else
+                     "yellow" if off <= self.guide_near else "red")
+            label = f"{off * 1000:.0f} mm  yaw {yaw:.0f}"
+        self.guide_pub.publish(String(data=json.dumps({
+            "polygon": pixels.reshape(-1, 2).tolist(), "color": GUIDE_COLORS[color],
+            "label": label})))
 
     def dump(self, applied, position, frame, yaw, basket, debug, color, depth, plane, info,
              header):
