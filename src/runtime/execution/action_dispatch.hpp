@@ -28,6 +28,7 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
           return;
         }
         if (!handle) {
+          if (op->stored) op->stored_goal_rejected = true;
           op->action_terminal = true;
           if (!op->cancel_requested) {
             if (op->round_trip && op->round_trip->execution_requested) {
@@ -38,6 +39,7 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
           }
           return;
         }
+        if (op->stored) op->stored_started = Clock::now();
         op->cancel_action = [client, handle]() {
           client->async_cancel_goal(handle);
         };
@@ -119,6 +121,12 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
               return;
             }
           }
+          if constexpr (std::is_same_v<Action, Execute>) {
+            if (op->stored) {
+              cancel("EXECUTION_FAILED", message);
+              return;
+            }
+          }
           op->result = {ExecutionState::Failed, "EXECUTION_FAILED", message};
           if constexpr (std::is_same_v<Action, Move>) {
             // Generic OMPL failures are retryable only for an explicit plan-only request.
@@ -142,6 +150,7 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
       };
   if constexpr (std::is_same_v<Action, Execute>) {
     if (op->round_trip) op->round_trip->execution_requested = true;
+    if (op->stored) op->stored_execution_requested = true;
   }
   client->async_send_goal(goal, options);
 }

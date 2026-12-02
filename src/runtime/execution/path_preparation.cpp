@@ -1,5 +1,6 @@
 #include "demo_1f/runtime/config.hpp"
 #include "demo_1f/runtime/execution/paired_path.hpp"
+#include "demo_1f/runtime/execution/round_trip_path.hpp"
 #include "demo_1f/runtime/execution/trajectory_executor.hpp"
 #include <algorithm>
 #include <chrono>
@@ -99,8 +100,74 @@ bool TrajectoryExecutor::start_sequence(const std::vector<Step> & steps) {
   return op->result.state == ExecutionState::Running;
 }
 
+bool TrajectoryExecutor::start_stored(const SmoothPath & path, const std::vector<Step> & steps) {
+  const auto previous = result().state;
+  if (previous == ExecutionState::Running || previous == ExecutionState::Cancelling ||
+      previous == ExecutionState::StopUnconfirmed) {
+    drop_prepared("executor busy");
+    return false;
+  }
+  Step probe;
+  probe.type = "dual_joint";
+  if (refuse_for_side(probe)) {
+    drop_prepared("side arm busy");
+    return false;
+  }
+  auto op = std::make_shared<Operation>();
+  op->stored = true;
+  set_operation(op);
+  drop_prepared("stored trajectory requested");
+  const auto refuse = [&](const std::string & code, const std::string & detail) {
+    op->result = {ExecutionState::Failed, code, detail};
+    publish_state();
+    return false;
+  };
+  MotionSequence sequence;
+  sequence.steps = steps;
+  auto reason = validate_motion_sequence(sequence, config_);
+  if (!config_.smooth_motion || !robot_model_ || !reason.empty() || !context_.ready(reason)) {
+    return refuse("INVALID_COMMAND", reason.empty() ? "Continuous motion is not configured" : reason);
+  }
+  if (!std::all_of(steps.begin(), steps.end(), [](const Step & step) {
+        return step.type == "dual_joint" && !step.joint_line && !step.joint_line_replan &&
+            !step.blend_with_next && step.velocity_scale == 1.0 && step.acceleration_scale == 1.0;
+      })) {
+    return refuse("INVALID_COMMAND", "Stored paths require unblended dual-joint steps at unit scales");
+  }
+  const auto & trajectory = path.trajectory.joint_trajectory;
+  try {
+    validate_round_trip_path(path.trajectory, coordinated_variables());
+  } catch (const std::exception & error) {
+    return refuse("INVALID_COMMAND", std::string("Invalid stored path: ") + error.what());
+  }
+  if (path.point_steps.size() != trajectory.points.size() || path.point_steps.front() != 0 ||
+      path.point_steps.back() != steps.size() - 1 ||
+      std::adjacent_find(path.point_steps.begin(), path.point_steps.end(),
+          [](size_t a, size_t b) { return b < a || b - a > 1; }) != path.point_steps.end()) {
+    return refuse("INVALID_COMMAND", "Stored path has invalid point-to-step mapping");
+  }
+  op->steps = steps;
+  op->step = steps.back();
+  op->step.tolerance = M_PI / 180;
+  op->step.timeout = rclcpp::Duration(trajectory.points.back().time_from_start).seconds() +
+      config_.settle_time + config_.gripper_stop_window + 10;
+  for (size_t i = 0; i < trajectory.joint_names.size(); ++i) {
+    op->joint_targets.emplace(trajectory.joint_names[i], trajectory.points.back().positions[i]);
+  }
+  op->path = path;
+  op->result.phase = steps.front().name;
+  try {
+    request_scene(op, true);
+  } catch (const std::exception & error) {
+    return refuse("SCENE_UNAVAILABLE", error.what());
+  }
+  publish_state();
+  return true;
+}
+
 bool TrajectoryExecutor::retry_line_bundle(
     const std::shared_ptr<Operation> & op, const std::string & collision) {
+  if (op->stored) return false;
   const auto & steps = op->steps;
   const bool any_line = std::any_of(steps.begin(), steps.end(), [](const Step & step) {
     return step.joint_line;
@@ -387,6 +454,8 @@ void TrajectoryExecutor::prepare_path(
   const auto config = config_;
   auto segments = op->planned_segments;
   auto steps = op->steps;
+  std::optional<SmoothPath> stored;
+  if (op->stored) stored.emplace(std::move(op->path));
   const bool gripper = op->step.type == "gripper";
   const auto snapshot = context_.snapshot();
   for (const auto & [side, arm] : config_.arms) {
@@ -412,7 +481,8 @@ void TrajectoryExecutor::prepare_path(
   // Dense collision validation runs off the ROS callback thread for arms AND grippers.
   op->preparation_started = Clock::now();
   op->preparation = std::async(std::launch::async,
-      [model, scene_template, config, segments, steps, scene_message, snapshot, gripper]() {
+      [model, scene_template, config, segments, steps, scene_message, snapshot, gripper,
+          stored = std::move(stored)]() mutable {
         using Steady = std::chrono::steady_clock;
         const auto since = [](Steady::time_point t) {
           return std::chrono::duration<double>(Steady::now() - t).count();
@@ -420,7 +490,8 @@ void TrajectoryExecutor::prepare_path(
         const auto started = Steady::now();
         // Reuse immutable collision geometry; each child gets a fresh complete scene.
         auto scene = scene_template->diff();
-        if (!scene->setPlanningSceneMsg(scene_message)) {
+        if ((stored && (scene_message.is_diff || scene_message.robot_state.is_diff)) ||
+            !scene->setPlanningSceneMsg(scene_message)) {
           throw std::runtime_error("Cannot load the planning scene");
         }
         if (gripper) {
@@ -439,16 +510,24 @@ void TrajectoryExecutor::prepare_path(
         }
         const double scene_s = since(started);
         const auto smoothing = Steady::now();
-        auto path = smooth_segments(segments, steps, config, model);
+        auto path = stored ? std::move(*stored) : smooth_segments(segments, steps, config, model);
         const double smooth_s = since(smoothing);
         const auto validating = Steady::now();
         ValidationStats stats;
-        validate_smooth_path(path, steps, config, *scene, &stats);
-        RCLCPP_INFO(rclcpp::get_logger("handover_demo"),
-            "Prepare timing %s: scene %.3f s, smooth %.3f s, validate %.3f s (%zu samples,"
-            " %zu collision checks %.3f s)",
-            steps.back().name.c_str(), scene_s, smooth_s, since(validating), stats.samples,
-            stats.checks, stats.check_seconds);
+        const auto log_timing = [&]() {
+          RCLCPP_INFO(rclcpp::get_logger("handover_demo"),
+              "Prepare timing %s: scene %.3f s, smooth %.3f s, validate %.3f s (%zu samples,"
+              " %zu collision checks %.3f s)",
+              steps.back().name.c_str(), scene_s, smooth_s, since(validating), stats.samples,
+              stats.checks, stats.check_seconds);
+        };
+        try {
+          validate_smooth_path(path, steps, config, *scene, &stats);
+        } catch (const std::exception &) {
+          if (stored) log_timing();
+          throw;
+        }
+        log_timing();
         return path;
       });
 }
@@ -457,8 +536,19 @@ void TrajectoryExecutor::update_path_phase(const std::shared_ptr<Operation> & op
   if (!op->executing_path || op->path.trajectory.joint_trajectory.points.empty()) {
     return;
   }
-  const auto snapshot = context_.snapshot();
   const auto & trajectory = op->path.trajectory.joint_trajectory;
+  if (op->stored) {
+    if (!op->stored_started || op->result.state != ExecutionState::Running) return;
+    // A timed hold has identical positions, so its phase follows the stored clock.
+    const auto next = std::lower_bound(trajectory.points.begin(), trajectory.points.end(),
+        elapsed(*op->stored_started), [](const auto & point, double time) {
+          return rclcpp::Duration(point.time_from_start).seconds() < time;
+        });
+    op->progress_point = next == trajectory.points.end() ? trajectory.points.size() - 1
+                                                         : next - trajectory.points.begin();
+    return;
+  }
+  const auto snapshot = context_.snapshot();
   double closest = std::numeric_limits<double>::infinity();
   size_t best = op->progress_point;
   const size_t last = std::min(trajectory.points.size(), op->progress_point + 100);

@@ -2,6 +2,8 @@
 #include "demo_1f/core/types.hpp"
 
 namespace demo_1f {
+struct SmoothPath;
+
 class ExecutorPort {
 public:
   virtual ~ExecutorPort() = default;
@@ -13,6 +15,10 @@ public:
   }
 
   virtual bool start_sequence(const std::vector<Step> &) {
+    return false;
+  }
+
+  virtual bool start_stored(const SmoothPath &, const std::vector<Step> &) {
     return false;
   }
 

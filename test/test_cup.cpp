@@ -332,6 +332,18 @@ public:
     return true;
   }
 
+  bool start_stored(const SmoothPath & path, const std::vector<Step> & sequence) override {
+    ++stored_calls;
+    if (!accept_stored) {
+      current = {ExecutionState::Failed, "INVALID_COMMAND", "stored start rejected"};
+      return false;
+    }
+    stored_path = path;
+    stored_steps = sequence;
+    current = {ExecutionState::Running, {}, {}, sequence.front().name};
+    return true;
+  }
+
   bool start_paired(const Step &, const std::vector<Step> &) override {
     ++paired_calls;
     return false; // As before motion: the approach falls back to one step at a time.
@@ -359,6 +371,7 @@ public:
   void tick() override { ++ticks; }
 
   void cancel(const std::string & code, const std::string & reason) override {
+    ++cancels;
     current = {ExecutionState::Cancelled, code, reason};
   }
 
@@ -377,6 +390,10 @@ public:
   bool sequence_supported = true;
   int paired_calls = 0;
   int ticks = 0;
+  int stored_calls = 0, cancels = 0;
+  bool accept_stored = true;
+  SmoothPath stored_path;
+  std::vector<Step> stored_steps;
   ExecutionResult current;
   std::vector<Step> steps;
   std::vector<std::vector<Step>> continuous;
@@ -4610,6 +4627,185 @@ TEST_F(CupSweepFixture, PreviewReportsTheSweepEndPose) {
   EXPECT_NEAR(target.position.y, plan->ends[0].position.y, 1e-6);
   EXPECT_NEAR(target.position.z, plan->ends[0].position.z, 1e-6);
   EXPECT_NEAR(target.orientation.w, plan->ends[0].orientation.w, 1e-6);
+}
+
+class CupFixedReplayFixture : public CupSweepContinuousFixture {
+protected:
+  void setup_replay(bool enabled = true, double live_angle = 125) {
+    PourFixedTrajectory saved;
+    saved.end_angle_deg = 125;
+    saved.tilt_kind = "high";
+    saved.frame = robot.planning_frame;
+    saved.basket = {.412, -.247, .725, 0};
+    saved.generated = "2026-12-02T12:00:00Z";
+    saved.trajectory.joint_names = {"left_joint", "left_grip", "right_joint", "right_grip"};
+    saved.start = {{"left_joint", .4}, {"left_grip", 0}, {"right_joint", arm_joint}, {"right_grip", .5}};
+    const std::vector<double> right_offsets = {0, .04, .09, .09, 0};
+    for (size_t i = 0; i < right_offsets.size(); ++i) {
+      trajectory_msgs::msg::JointTrajectoryPoint point;
+      point.time_from_start.nanosec = 100000000u * i;
+      point.positions = {.4, 0, arm_joint + right_offsets[i], .5};
+      point.velocities = point.accelerations = std::vector<double>(4, 0);
+      saved.trajectory.points.push_back(point);
+    }
+    saved.segment_names = {"pour_above", "pour_sweep", "pour_hold", "pour_return_line"};
+    saved.segment_end_times = {.1, .2, .3, .4};
+    saved.hold_start = .2;
+    saved.hold_end = .3;
+    saved.settings = settings_snapshot({rclcpp::Parameter("pour.angle_deg", 125.0)});
+    auto parameters = saved.to_parameters();
+    parameters.emplace_back("pour_fixed.enabled", enabled);
+    parameters.emplace_back("pour_fixed.speed_scale", .5);
+    rclcpp::NodeOptions options;
+    options.parameter_overrides(parameters);
+    replay_node = std::make_shared<rclcpp::Node>(node->get_name() + std::string("_replay"), options);
+    pour = std::make_unique<CupPourMotion>(robot, config, pc, *context, executor, scene, replay_node.get());
+    replay_node->declare_parameter<double>("pour.angle_deg", live_angle);
+    basket();
+  }
+
+  void start_replay(bool execute = true) {
+    std::string reason;
+    ASSERT_TRUE(pour->start("right", "cup", reason, execute)) << reason;
+    pour->tick();
+  }
+
+  void expect_fallback(const std::string & cause) {
+    run(*pour);
+    ASSERT_TRUE(pour->result().sequence_completed) << pour->result().detail;
+    EXPECT_NE(pour->result().detail.find("fixed trajectory not used (" + cause), std::string::npos)
+        << pour->result().detail;
+    ASSERT_FALSE(executor.steps.empty());
+    EXPECT_EQ(executor.steps.front().name, "pour_above");
+    EXPECT_EQ(executor.steps.back().name, "pour_return_line");
+  }
+
+  rclcpp::Node::SharedPtr replay_node;
+  std::unique_ptr<CupPourMotion> pour;
+};
+
+TEST_F(CupFixedReplayFixture, DisabledKeepsTheOnlineSweep) {
+  setup_replay(false);
+  start_replay();
+  run(*pour);
+  EXPECT_EQ(executor.stored_calls, 0);
+  ASSERT_TRUE(pour->result().sequence_completed) << pour->result().detail;
+  EXPECT_NE(pour->result().detail.find("return: continuous"), std::string::npos);
+}
+
+TEST_F(CupFixedReplayFixture, UsesLiveSettingsAndIgnoresBasketYawAndZ) {
+  setup_replay();
+  auto observation = *context->basket();
+  observation.pose.position.z += .01;
+  observation.pose.orientation.z = 1;
+  observation.pose.orientation.w = 0;
+  context->observe_basket(observation);
+  start_replay();
+  ASSERT_EQ(executor.stored_calls, 1);
+  ASSERT_EQ(executor.stored_steps.size(), 4u);
+  EXPECT_EQ(executor.stored_steps[2].name, "pour_hold");
+  EXPECT_EQ(executor.stored_path.point_steps, (std::vector<size_t>{0, 0, 1, 2, 3}));
+  const auto & path = executor.stored_path.trajectory.joint_trajectory;
+  ASSERT_EQ(path.points.size(), 5u);
+  EXPECT_EQ(path.points.back().time_from_start.nanosec, 800000000u);
+  EXPECT_DOUBLE_EQ(path.points[1].positions[0], arm_joint);
+  EXPECT_DOUBLE_EQ(path.points[1].positions[2], arm_joint + .04);
+  EXPECT_DOUBLE_EQ(path.points[1].positions[3], .8);
+  EXPECT_FALSE(replay_node->has_parameter("pour_fixed.positions"));
+  executor.current = {ExecutionState::Running, {}, "replaying", "pour_hold", "pour_sweep"};
+  pour->tick();
+  EXPECT_EQ(context->snapshot().phase, "pour_hold");
+  EXPECT_EQ(pour->result().last_completed_step, "pour_sweep");
+  executor.current = {ExecutionState::Succeeded, {}, {}, "pour_return_line", "pour_return_line"};
+  pour->tick();
+  ASSERT_TRUE(pour->result().sequence_completed) << pour->result().detail;
+  EXPECT_EQ(context->snapshot().phase, "CUP_POUR_COMPLETE");
+  EXPECT_NE(pour->result().detail.find("return: fixed trajectory"), std::string::npos);
+  EXPECT_NE(pour->result().detail.find("speed_scale=0.5"), std::string::npos);
+  EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(CupFixedReplayFixture, SettingMismatchFallsBackBeforeStarting) {
+  setup_replay(true, 124);
+  start_replay();
+  EXPECT_EQ(executor.stored_calls, 0);
+  expect_fallback("Settings mismatch: pour.angle_deg");
+}
+
+TEST_F(CupFixedReplayFixture, BasketBeyondThreeCentimetresFallsBack) {
+  setup_replay();
+  basket(.412 + .031);
+  start_replay();
+  EXPECT_EQ(executor.stored_calls, 0);
+  expect_fallback("Basket XY distance");
+}
+
+TEST_F(CupFixedReplayFixture, StartRejectionFallsBack) {
+  setup_replay();
+  executor.accept_stored = false;
+  start_replay();
+  EXPECT_EQ(executor.stored_calls, 1);
+  expect_fallback("stored start rejected");
+}
+
+TEST_F(CupFixedReplayFixture, FailureBeforeMotionFallsBackIfArmIsStillAtStart) {
+  setup_replay();
+  start_replay();
+  ASSERT_EQ(executor.stored_calls, 1);
+  executor.current = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", "replay collision"};
+  executor.current.retryable_before_motion = true;
+  pour->tick();
+  expect_fallback("replay collision");
+}
+
+TEST_F(CupFixedReplayFixture, FailureAfterDispatchDoesNotRetryEvenAtStart) {
+  setup_replay();
+  start_replay();
+  ASSERT_EQ(executor.stored_calls, 1);
+  executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "controller stopped"};
+  executor.current.motion_sent = true;
+  pour->tick();
+  EXPECT_EQ(pour->result().state, "FAILED");
+  EXPECT_NE(pour->result().detail.find("the cup may still be tilted over the basket"), std::string::npos);
+  EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(CupFixedReplayFixture, PreMotionFailureDoesNotFallBackAfterStartPositionChanges) {
+  setup_replay();
+  start_replay();
+  ASSERT_EQ(executor.stored_calls, 1);
+  move_right_arm();
+  executor.current = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", "replay collision"};
+  executor.current.retryable_before_motion = true;
+  pour->tick();
+  EXPECT_EQ(pour->result().state, "FAILED");
+  EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(CupFixedReplayFixture, CancelIsForwardedAndDoesNotFallBack) {
+  setup_replay();
+  start_replay();
+  ASSERT_EQ(executor.stored_calls, 1);
+  pour->cancel();
+  pour->tick();
+  EXPECT_EQ(executor.cancels, 1);
+  EXPECT_EQ(pour->result().state, "CANCELLED");
+  EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(CupFixedReplayFixture, PreviewStillReportsTheSweepEndWithoutExecution) {
+  setup_replay();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  start_replay(false);
+  EXPECT_TRUE(pour->result().sequence_completed);
+  EXPECT_EQ(executor.stored_calls, 0);
+  EXPECT_TRUE(executor.steps.empty());
+  const auto & target = pour->approach_target().pose;
+  EXPECT_NEAR(target.position.x, plan->ends.front().position.x, 1e-6);
+  EXPECT_NEAR(target.position.y, plan->ends.front().position.y, 1e-6);
+  EXPECT_NEAR(target.position.z, plan->ends.front().position.z, 1e-6);
+  EXPECT_NEAR(target.orientation.w, plan->ends.front().orientation.w, 1e-6);
 }
 
 TEST_F(ApproachFixture, PickCancelledDuringObservationDoesNotOpenGripper) {

@@ -1,6 +1,7 @@
 #pragma once
 #include "demo_1f/motions/common/cup_motion.hpp"
 #include "demo_1f/motions/common/sequence_motion.hpp"
+#include "demo_1f/motions/pour/pour_fixed_trajectory.hpp"
 #include "demo_1f/motions/pour/pour_geometry.hpp"
 
 namespace demo_1f {
@@ -15,7 +16,8 @@ public:
       const PourConfig & pour,
       RobotContext & context,
       ExecutorPort & executor,
-      ApproachScenePort & scene);
+      ApproachScenePort & scene,
+      rclcpp::Node * fixed_node = nullptr);
   bool is_ready_to_start(const std::string & arm,
       const std::string & cup_id,
       std::string & reason,
@@ -69,6 +71,9 @@ private:
   bool run(const MotionSequence & part);
   bool run_round_trip();
   bool run_chain(const std::vector<Step> & steps);
+  bool start_fixed(std::string & reason);
+  void fallback_fixed(const std::string & reason);
+  void tick_fixed();
   void tick_chain();
   void chain_failed(const ExecutionResult & outcome);
   void finish_sweep();
@@ -79,8 +84,13 @@ private:
   void finish_timing();
   const PourConfig & pour_;
   SequenceMotion sequence_;
+  rclcpp::Node * fixed_node_;
+  std::optional<PourFixedTrajectory> fixed_;
+  std::string fixed_load_error_;
+  bool fixed_load_warned_{false};
+  double fixed_speed_scale_{1}, fixed_basket_distance_{0};
   Parts parts_;
-  enum class Stage { Idle, Before, Tilt, Chain, After, Lift, Rescue } stage_{Stage::Idle};
+  enum class Stage { Idle, Fixed, Before, Tilt, Chain, After, Lift, Rescue } stage_{Stage::Idle};
   size_t tilt_{0};
   std::vector<double> guard_joints_; // Arm joints before the motion arm_unmoved() guards.
   std::string retries_;

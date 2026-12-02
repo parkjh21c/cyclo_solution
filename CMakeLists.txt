@@ -85,6 +85,7 @@ add_library(
   src/motions/handover/handover_motion.cpp
   src/motions/handover/cup_handover_motion.cpp
   src/motions/pour/cup_pour_motion.cpp
+  src/motions/pour/pour_fixed_trajectory.cpp
   src/motions/pour/pour_geometry.cpp
   src/motions/initial/initial_pose_motion.cpp
   src/motions/common/sequence_motion.cpp
@@ -244,6 +245,9 @@ if(BUILD_TESTING)
   target_link_libraries(test_cup demo_tasks cup_detector)
   ament_target_dependencies(test_cup pluginlib)
   set_tests_properties(test_cup PROPERTIES ENVIRONMENT "RMW_IMPLEMENTATION=rmw_fastrtps_cpp")
+  ament_add_gtest(test_pour_fixed test/test_pour_fixed.cpp TIMEOUT 30)
+  target_compile_definitions(test_pour_fixed PRIVATE DEMO_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  target_link_libraries(test_pour_fixed demo_motions)
   ament_add_gtest(test_handover test/test_handover.cpp test/test_speeds.cpp TIMEOUT 90)
   target_compile_definitions(test_handover PRIVATE DEMO_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
   target_link_libraries(test_handover demo_tasks)

@@ -150,6 +150,19 @@ ExecutionResult TrajectoryExecutor::result() const {
     outcome.retryable_before_motion = outcome.state == ExecutionState::Failed &&
         trip.retryable && !trip.execution_requested && !operation_->cancel_requested;
   }
+  if (operation_->stored) {
+    const auto & op = *operation_;
+    outcome.motion_sent = op.stored_execution_requested && !op.stored_goal_rejected;
+    outcome.retryable_before_motion = outcome.state == ExecutionState::Failed && !outcome.motion_sent &&
+        (!op.cancel_requested || op.cancel_code == "TIMEOUT");
+    if (op.stored_started && op.executing_path) {
+      const size_t step = outcome.state == ExecutionState::Succeeded ? op.steps.size() - 1
+          : op.path.point_steps.at(op.progress_point);
+      outcome.phase = op.steps.at(step).name;
+      if (outcome.state == ExecutionState::Succeeded) outcome.last_completed_step = outcome.phase;
+      else if (step > 0) outcome.last_completed_step = op.steps[step - 1].name;
+    }
+  }
   return outcome;
 }
 
@@ -463,7 +476,8 @@ void TrajectoryExecutor::tick() {
       }
     } catch (const std::exception & error) {
       if (!op->cancel_requested && op->result.state == ExecutionState::Running) {
-        op->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
+        if (op->stored_execution_requested) cancel("EXECUTION_FAILED", error.what());
+        else op->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
       }
     }
   }

@@ -1,5 +1,7 @@
 #include "demo_1f/motions/pour/cup_pour_motion.hpp"
 #include "demo_1f/runtime/config.hpp"
+#include "demo_1f/runtime/execution/trajectory_smoother.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -11,9 +13,31 @@ CupPourMotion::CupPourMotion(const Config & robot,
     const PourConfig & pour,
     RobotContext & context,
     ExecutorPort & executor,
-    ApproachScenePort & scene)
+    ApproachScenePort & scene,
+    rclcpp::Node * fixed_node)
     : CupMotion(robot, config, context, executor, scene), pour_(pour),
-      sequence_(robot, context, executor) {}
+      sequence_(robot, context, executor), fixed_node_(fixed_node) {
+  if (!fixed_node_) return;
+  const bool enabled = fixed_node_->declare_parameter<bool>("pour_fixed.enabled", false);
+  fixed_node_->declare_parameter<double>("pour_fixed.speed_scale", 1.0);
+  fixed_node_->declare_parameter<double>("pour_fixed.basket_tolerance", .03);
+  std::vector<rclcpp::Parameter> parameters;
+  for (const auto & [name, value] :
+      fixed_node_->get_node_parameters_interface()->get_parameter_overrides()) {
+    if (name == "pour_fixed.load_error") {
+      const rclcpp::Parameter error(name, value);
+      fixed_load_error_ = error.get_type() == rclcpp::PARAMETER_STRING
+          ? error.as_string() : "Invalid pour_fixed.load_error override";
+    } else if (name.rfind("pour_fixed.", 0) == 0) {
+      parameters.emplace_back(name, value);
+    }
+  }
+  if (fixed_load_error_.empty()) fixed_ = PourFixedTrajectory::from_parameters(parameters, fixed_load_error_);
+  if (enabled && !fixed_) {
+    RCLCPP_WARN(fixed_node_->get_logger(), "fixed trajectory not used (%s)", fixed_load_error_.c_str());
+    fixed_load_warned_ = true;
+  }
+}
 
 void CupPourMotion::reset() {
   stage_ = Stage::Idle;
@@ -458,6 +482,143 @@ void CupPourMotion::start_after() {
   run(after);
 }
 
+bool CupPourMotion::start_fixed(std::string & reason) {
+  try {
+    const auto & saved = *fixed_;
+    const auto live = fixed_node_->get_parameters(fixed_node_->list_parameters({}, 0).names);
+    reason = settings_mismatch(saved.settings, settings_snapshot(live));
+    if (!reason.empty()) return false;
+    const auto & basket = parts_.basket;
+    if (basket.header.frame_id != saved.frame) {
+      reason = "Basket frame " + basket.header.frame_id + " differs from stored frame " + saved.frame;
+      return false;
+    }
+    fixed_basket_distance_ = std::hypot(basket.pose.position.x - saved.basket[0],
+        basket.pose.position.y - saved.basket[1]);
+    const double tolerance = fixed_node_->get_parameter("pour_fixed.basket_tolerance").as_double();
+    if (!std::isfinite(tolerance) || tolerance < 0) {
+      throw std::invalid_argument("pour_fixed.basket_tolerance must be finite and nonnegative");
+    }
+    if (!std::isfinite(fixed_basket_distance_) || fixed_basket_distance_ > tolerance) {
+      std::ostringstream out;
+      out << "Basket XY distance " << fixed_basket_distance_ * 1000 << " mm exceeds "
+          << tolerance * 1000 << " mm";
+      reason = out.str();
+      return false;
+    }
+
+    const auto snapshot = context_.snapshot();
+    std::map<std::string, double> measured;
+    for (const auto & name : saved.trajectory.joint_names) {
+      const auto joint = snapshot.joints.find(name);
+      if (joint == snapshot.joints.end() || !context_.joint_fresh(joint->second)) {
+        throw std::runtime_error("Missing/stale joint state: " + name);
+      }
+      measured.emplace(name, joint->second.position);
+    }
+    SmoothPath path;
+    auto & trajectory = path.trajectory.joint_trajectory;
+    trajectory = saved.trajectory;
+    replace_constant_joints(trajectory, measured, robot_.arms.at("right").joints);
+    fixed_speed_scale_ = fixed_node_->get_parameter("pour_fixed.speed_scale").as_double();
+    scale_time(trajectory, fixed_speed_scale_);
+
+    std::vector<Step> steps;
+    size_t point = 0;
+    for (size_t stage = 0; stage < saved.segment_names.size(); ++stage) {
+      const auto end_time = std::llround(saved.segment_end_times[stage] * 1e9);
+      const auto end = std::lower_bound(saved.trajectory.points.begin() + point,
+          saved.trajectory.points.end(), end_time, [](const auto & row, int64_t time) {
+            return rclcpp::Duration(row.time_from_start).nanoseconds() < time;
+          });
+      if (end == saved.trajectory.points.end() ||
+          rclcpp::Duration(end->time_from_start).nanoseconds() != end_time) {
+        throw std::runtime_error("Missing stored endpoint for " + saved.segment_names[stage]);
+      }
+      const size_t index = end - saved.trajectory.points.begin();
+      const auto & row = trajectory.points[index];
+      path.point_steps.insert(path.point_steps.end(), index + 1 - point, stage);
+      path.segment_end_times.push_back(rclcpp::Duration(row.time_from_start).seconds());
+      point = index + 1;
+      Step step;
+      step.name = saved.segment_names[stage];
+      step.type = "dual_joint";
+      step.arm = "right";
+      step.velocity_scale = step.acceleration_scale = 1.0;
+      step.tolerance = M_PI / 180;
+      for (const auto & [side, arm] : robot_.arms) {
+        auto & target = side == "left" ? step.left_target : step.right_target;
+        for (const auto & name : arm.joints) {
+          const auto column = std::find(trajectory.joint_names.begin(), trajectory.joint_names.end(), name);
+          if (column == trajectory.joint_names.end()) throw std::runtime_error("Stored path lacks " + name);
+          target.push_back(row.positions[column - trajectory.joint_names.begin()]);
+        }
+      }
+      steps.push_back(std::move(step));
+    }
+    if (point != trajectory.points.size()) throw std::runtime_error("Stored stage times leave points unmapped");
+    remember_joints();
+    if (!executor_.start_stored(path, steps)) {
+      const auto outcome = executor_.result();
+      if (outcome.state == ExecutionState::StopUnconfirmed) {
+        fail(outcome.code, outcome.detail);
+      }
+      reason = outcome.detail.empty() ? "Executor refused the stored trajectory" : outcome.detail;
+      return false;
+    }
+    stage_ = Stage::Fixed;
+    phase(steps.front().name);
+    RCLCPP_INFO(fixed_node_->get_logger(),
+        "cup pour: fixed trajectory start basket_distance=%.1f mm speed_scale=%.3f duration=%.3f s generated=%s",
+        fixed_basket_distance_ * 1000, fixed_speed_scale_, path.segment_end_times.back(),
+        saved.generated.c_str());
+    return true;
+  } catch (const std::exception & error) {
+    reason = error.what();
+    return false;
+  }
+}
+
+void CupPourMotion::fallback_fixed(const std::string & reason) {
+  if (fixed_ || !fixed_load_warned_) {
+    RCLCPP_WARN(fixed_node_->get_logger(), "fixed trajectory not used (%s)", reason.c_str());
+    if (!fixed_) fixed_load_warned_ = true;
+  }
+  retries_ += "fixed trajectory not used (" + reason + "); ";
+  if (run(parts_.before)) stage_ = Stage::Before;
+  else result_.detail = retries_ + result_.detail;
+}
+
+void CupPourMotion::tick_fixed() {
+  executor_.tick();
+  const auto outcome = executor_.result();
+  if (!outcome.last_completed_step.empty()) result_.last_completed_step = outcome.last_completed_step;
+  if (!outcome.phase.empty()) context_.set_phase(outcome.phase, result_.last_completed_step);
+  result_.detail = outcome.detail;
+  if (outcome.state == ExecutionState::Running || outcome.state == ExecutionState::Cancelling) return;
+  if (outcome.state == ExecutionState::StopUnconfirmed) {
+    fail(outcome.code, outcome.detail);
+    return;
+  }
+  if (result_.state == "CANCELLING" || outcome.state == ExecutionState::Cancelled) {
+    finish_cancelled();
+    return;
+  }
+  if (outcome.state == ExecutionState::Succeeded) {
+    finish_sweep();
+    return;
+  }
+  const auto code = outcome.code.empty() ? "EXECUTION_FAILED" : outcome.code;
+  const auto reason = outcome.detail.empty() ? code : outcome.detail;
+  std::string readiness;
+  if (outcome.state == ExecutionState::Failed && outcome.retryable_before_motion &&
+      !outcome.motion_sent && context_.ready(readiness) && arm_unmoved()) {
+    fallback_fixed(reason);
+    return;
+  }
+  fail(code, reason + "; the cup may still be tilted over the basket");
+}
+
 // Before any motion: the LIN tilt, then smaller end angles.
 void CupPourMotion::chain_failed(const ExecutionResult & outcome) {
   std::string reason;
@@ -476,12 +637,16 @@ void CupPourMotion::chain_failed(const ExecutionResult & outcome) {
 }
 
 void CupPourMotion::finish_sweep() {
-  const char * how = stage_ == Stage::Rescue ? "LIN lift"
+  const bool stored = stage_ == Stage::Fixed;
+  const char * how = stored ? "fixed trajectory" : stage_ == Stage::Rescue ? "LIN lift"
       : stage_ == Stage::After && !parts_.lifts.empty() ? "continuous" : "PTP lift";
   std::ostringstream detail;
   detail << arm_ << " hand poured sweeping " << pour_.sweep_start_angle_deg << " -> "
-         << parts_.angles[tilt_] << " deg (" << parts_.kinds[tilt_]
+         << (stored ? fixed_->end_angle_deg : parts_.angles[tilt_]) << " deg ("
+         << (stored ? fixed_->tilt_kind : parts_.kinds[tilt_])
          << ") and returned holding the cup (return: " << how << "); not sensor-verified";
+  if (stored) detail << "; speed_scale=" << fixed_speed_scale_ << ", basket distance "
+                     << fixed_basket_distance_ * 1000 << " mm";
   if (!retries_.empty()) detail << "; " << retries_;
   at_observation_pose_ = true;
   result_.state = "SUCCEEDED";
@@ -511,7 +676,7 @@ void CupPourMotion::cancel() {
     return;
   }
   result_.state = "CANCELLING";
-  if (stage_ == Stage::Tilt || stage_ == Stage::Chain) {
+  if (stage_ == Stage::Tilt || stage_ == Stage::Chain || stage_ == Stage::Fixed) {
     executor_.cancel();
   } else if (sequence_.running()) {
     sequence_.cancel();
@@ -553,7 +718,17 @@ void CupPourMotion::tick_pour() {
     return;
   }
   if (stage_ == Stage::Idle) {
+    if (fixed_node_ && arm_ == "right" && pour_.sweep_enabled &&
+        fixed_node_->get_parameter("pour_fixed.enabled").as_bool()) {
+      auto reason = fixed_load_error_;
+      if ((!fixed_ || !start_fixed(reason)) && running()) fallback_fixed(reason);
+      return;
+    }
     if (run(parts_.before)) stage_ = Stage::Before;
+    return;
+  }
+  if (stage_ == Stage::Fixed) {
+    tick_fixed();
     return;
   }
   if (stage_ == Stage::Chain) {

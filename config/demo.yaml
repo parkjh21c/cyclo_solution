@@ -1,5 +1,6 @@
 handover_demo:
   ros__parameters:
+    pour_fixed: {enabled: false, speed_scale: 1.0, basket_tolerance: 0.03} # Optional menu 8 replay; basket tolerance is XY metres.
     demo:
       max_retries: 2       # Additional attempts for fresh perception / pre-motion pick planning.
       retry_delay: 1.0     # Seconds before re-acquiring observations.
@@ -53,7 +54,7 @@ handover_demo:
       sweep_lift: 0.10        # Least lift while standing the cup up at the end (a direct joint
                               # return from the tilt drags the cup through the basket, 2026-11-30).
                               # Actual lift is max(this, end raise ~0.083); 0.06 -> 0.10 on 2026-12-01.
-      sweep_clearance: 0.03   # Lip 3 cm above the wall top (~7 cm above the floor); 0.115 felt
+      sweep_clearance: 0.025  # Lip above the wall top (2026-12-02: 0.03 -> 0.025); 0.115 felt
                               # too high. pour_lower brings the tilted lip down to it.
       sweep_continuous_return: true # Tilted rise + one joint line home; on failure lift_mid/lift/return.
       sweep_rise: 0.11        # Continuous return: rise height (2026-12-02: 0.10/0.05 came 6 mm nearer the basket mid-return).

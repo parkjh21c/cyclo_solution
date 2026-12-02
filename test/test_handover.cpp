@@ -2,6 +2,7 @@
 #include "demo_1f/runtime/execution/trajectory_executor.hpp"
 #include "demo_1f/runtime/execution/round_trip_path.hpp"
 #include "demo_1f/tasks/task_manager.hpp"
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <gtest/gtest.h>
@@ -1021,6 +1022,7 @@ protected:
             std::shared_ptr<const moveit_msgs::action::ExecuteTrajectory::Goal> goal) {
           requests.push_back("execute:path");
           execution_goals.push_back(*goal);
+          if (reject_execute) return rclcpp_action::GoalResponse::REJECT;
           return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
         },
         [this](auto) {
@@ -1069,6 +1071,7 @@ protected:
   moveit_msgs::msg::PlanningScene scene_response;
   int execute_error{moveit_msgs::msg::MoveItErrorCodes::SUCCESS};
   bool auto_execute{true};
+  bool reject_execute{false};
   double plan_start_offset{0};
   std::function<void(Move::Result &)> transform_plan;
   std::function<void(sensor_msgs::msg::JointState &)> transform_feedback;
@@ -1495,6 +1498,8 @@ TEST_F(SideFixture, MainUsingTheSideArmIsRefused) {
   EXPECT_EQ(executor->result().code, "SIDE_ARM_BUSY");
   const auto & ready = config.motion_sequences.at("left_to_right").steps.front(); // dual_joint
   EXPECT_FALSE(executor->start_sequence({ready}));
+  EXPECT_EQ(executor->result().code, "SIDE_ARM_BUSY");
+  EXPECT_FALSE(executor->start_stored({}, {}));
   EXPECT_EQ(executor->result().code, "SIDE_ARM_BUSY");
   EXPECT_FALSE(executor->start_paired(paired_pose(), right_home_steps()));
   EXPECT_TRUE(move_goals.empty());
@@ -2716,6 +2721,154 @@ protected:
   }
   size_t block_base{0};
 };
+
+class StoredPathFixture : public JointLineFixture {
+protected:
+  std::pair<SmoothPath, std::vector<Step>> stored_path(double travel = .05, double leg_time = 1.0) {
+    SmoothPath path;
+    auto & trajectory = path.trajectory.joint_trajectory;
+    std::vector<double> start;
+    for (const auto & [name, position] : positions) {
+      trajectory.joint_names.push_back(name);
+      start.push_back(position);
+    }
+    auto turn = start;
+    const auto column = std::find(trajectory.joint_names.begin(), trajectory.joint_names.end(), "left_joint0");
+    turn.at(column - trajectory.joint_names.begin()) += travel;
+    const double hold_end = leg_time + .25, duration = hold_end + leg_time;
+    const std::array<double, 4> times{0, leg_time, hold_end, duration};
+    for (size_t i = 0; i < times.size(); ++i) {
+      trajectory_msgs::msg::JointTrajectoryPoint point;
+      point.positions = (i == 1 || i == 2) ? turn : start;
+      point.velocities = point.accelerations = std::vector<double>(start.size(), 0);
+      point.time_from_start = rclcpp::Duration::from_seconds(times[i]);
+      trajectory.points.push_back(std::move(point));
+    }
+    path.point_steps = {0, 0, 1, 2};
+    path.segment_end_times = {leg_time, hold_end, duration};
+    std::vector<Step> steps;
+    for (const auto * name : {"pour_above", "pour_hold", "pour_return_line"}) {
+      Step step;
+      step.name = name;
+      step.type = "dual_joint";
+      step.arm = "right";
+      step.velocity_scale = step.acceleration_scale = 1;
+      const auto & endpoint = trajectory.points[steps.size() + 1];
+      for (const auto & [side, arm] : config.arms) {
+        auto & target = side == "left" ? step.left_target : step.right_target;
+        for (const auto & joint : arm.joints) {
+          const auto found = std::find(trajectory.joint_names.begin(), trajectory.joint_names.end(), joint);
+          target.push_back(endpoint.positions.at(found - trajectory.joint_names.begin()));
+        }
+      }
+      steps.push_back(std::move(step));
+    }
+    return {std::move(path), std::move(steps)};
+  }
+};
+
+TEST_F(StoredPathFixture, ExecutesUnchangedWithoutPlanningAndPublishesHoldPhase) {
+  auto_execute = false;
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto [path, steps] = stored_path();
+  ASSERT_TRUE(executor.start_stored(path, steps)) << executor.result().detail;
+  EXPECT_EQ(executor.result().phase, "pour_above");
+  ASSERT_TRUE(until([&] { return executor.result().phase == "pour_hold"; }, 4.0,
+      [&] { executor.tick(); })) << executor.result().detail;
+  EXPECT_EQ(executor.result().last_completed_step, "pour_above");
+  EXPECT_TRUE(executor.result().motion_sent);
+  ASSERT_EQ(execution_goals.size(), 1u);
+  EXPECT_EQ(execution_goals.front().trajectory, path.trajectory);
+  EXPECT_TRUE(move_goals.empty());
+  EXPECT_EQ(scene_requests, 1u);
+  auto_execute = true;
+  const auto outcome = run(executor);
+  EXPECT_EQ(outcome.state, ExecutionState::Succeeded) << outcome.detail;
+  EXPECT_EQ(outcome.last_completed_step, "pour_return_line");
+}
+
+TEST_F(StoredPathFixture, RejectsStartMismatchBeforeExecute) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto [path, steps] = stored_path();
+  positions.at("right_joint1") += .02;
+  refresh();
+  ASSERT_TRUE(executor.start_stored(path, steps));
+  const auto outcome = run(executor);
+  EXPECT_EQ(outcome.state, ExecutionState::Failed) << outcome.detail;
+  EXPECT_EQ(outcome.code, "PATH_PREPARATION_FAILED");
+  EXPECT_NE(outcome.detail.find("right_joint1"), std::string::npos);
+  EXPECT_TRUE(outcome.retryable_before_motion);
+  EXPECT_FALSE(outcome.motion_sent);
+  EXPECT_TRUE(execution_goals.empty());
+  EXPECT_TRUE(move_goals.empty());
+}
+
+TEST_F(StoredPathFixture, RechecksLatestSceneAndNeverReplansOnCollision) {
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto [path, steps] = stored_path(.5, 2.5);
+  ASSERT_TRUE(executor.start_stored(path, steps));
+  ASSERT_EQ(run(executor).state, ExecutionState::Succeeded) << executor.result().detail;
+  arm_block();
+  ASSERT_TRUE(executor.start_stored(path, steps));
+  const auto outcome = run(executor);
+  EXPECT_EQ(outcome.state, ExecutionState::Failed) << outcome.detail;
+  EXPECT_EQ(outcome.code, "PATH_PREPARATION_FAILED");
+  EXPECT_NE(outcome.detail.find("line_block"), std::string::npos) << outcome.detail;
+  EXPECT_TRUE(outcome.retryable_before_motion);
+  EXPECT_EQ(scene_requests, 2u);
+  EXPECT_EQ(execution_goals.size(), 1u);
+  EXPECT_TRUE(move_goals.empty());
+}
+
+TEST_F(StoredPathFixture, CancellationAfterExecuteUsesTheCommonStopCheck) {
+  auto_execute = false;
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto [path, steps] = stored_path();
+  ASSERT_TRUE(executor.start_stored(path, steps));
+  ASSERT_TRUE(until([&] { return !executions.empty(); }, 3.0, [&] { executor.tick(); }));
+  executor.cancel();
+  EXPECT_EQ(executor.result().state, ExecutionState::Cancelling);
+  const auto outcome = run(executor);
+  EXPECT_EQ(outcome.state, ExecutionState::Cancelled) << outcome.detail;
+  EXPECT_EQ(outcome.code, "CANCELLED");
+  EXPECT_TRUE(outcome.motion_sent);
+  EXPECT_FALSE(outcome.retryable_before_motion);
+  EXPECT_GT(cancels, 0);
+  EXPECT_TRUE(move_goals.empty());
+}
+
+TEST_F(StoredPathFixture, ExecuteFailureIsNotRetryableAfterDispatch) {
+  execute_error = moveit_msgs::msg::MoveItErrorCodes::CONTROL_FAILED;
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto [path, steps] = stored_path();
+  ASSERT_TRUE(executor.start_stored(path, steps));
+  const auto outcome = run(executor);
+  EXPECT_EQ(outcome.state, ExecutionState::Failed) << outcome.detail;
+  EXPECT_EQ(outcome.code, "EXECUTION_FAILED");
+  EXPECT_TRUE(outcome.motion_sent);
+  EXPECT_FALSE(outcome.retryable_before_motion);
+  EXPECT_TRUE(move_goals.empty());
+}
+
+TEST_F(StoredPathFixture, ARejectedExecuteGoalIsKnownNotToHaveMoved) {
+  reject_execute = true;
+  TrajectoryExecutor executor(*node, config, *context);
+  warmup(executor);
+  const auto [path, steps] = stored_path();
+  ASSERT_TRUE(executor.start_stored(path, steps));
+  const auto outcome = run(executor);
+  EXPECT_EQ(outcome.state, ExecutionState::Failed) << outcome.detail;
+  EXPECT_EQ(outcome.code, "GOAL_REJECTED");
+  EXPECT_FALSE(outcome.motion_sent);
+  EXPECT_TRUE(outcome.retryable_before_motion);
+  EXPECT_TRUE(executions.empty());
+  EXPECT_TRUE(move_goals.empty());
+}
 
 TEST_F(JointLineFixture, GripperLineCarriesTheReceiverGripperAndSkipsMoveGroup) {
   TrajectoryExecutor executor(*node, config, *context);

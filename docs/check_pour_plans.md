@@ -58,6 +58,86 @@ there; `lowest_dz` is the lowest TCP point relative to the start.
 objects over the sampled path. Scene allowances are ignored for this number. The grid never changes the exit code.
 Override the grid with `--ros-args -p rise_heights:="[0.06]" -p rise_inwards:="[0.03]" -p rise_untilts:="[0.5]"`.
 
+## Fixed trajectory
+
+Run `full_demo.launch.py` and stop the menu sequence at the end of step 7, with the robot stationary at the
+transfer hold and the cup attached to the right TCP. Wait for the basket measurement and its planning scene update.
+Enable `pour.sweep_enabled`, `pour.sweep_continuous_return`, and `smooth_motion` in the live configuration.
+
+With the workspace sourced in a second container terminal, compare the returns and save the direct return to a
+temporary file.
+
+```bash
+ros2 run demo_1f check_pour_plans --ros-args \
+  -p save_trajectory:=true \
+  -p return_via_raise:=-1.0 \
+  -p save_path:=/tmp/pour_fixed_baseline.yaml
+```
+
+`save_trajectory` defaults to `false`. The default `save_path` is `config/pour_fixed_trajectory.yaml` relative to
+the current directory. Use a path with an existing parent directory. The tool still prints the usual checks for
+all configured angles. Saving uses the primary `pour.angle_deg` and the live `pour.sweep_rise`,
+`pour.sweep_rise_inward`, and `pour.sweep_rise_untilt` settings.
+
+The tool compares the direct return and every height in `return_via_raises` (default `[0.0, 0.03, 0.06]` m).
+Every candidate shares one `pour_rise` plan. The via pose is `return_via_fraction` of the way from the planned
+rise endpoint to the home TCP position, plus the requested vertical raise. `return_via_untilt` sets the share
+of the shortest rotation from the rise to the home orientation. Both shares default to `0.5` and accept `[0, 1]`.
+Via heights accept `[0, 0.2]` m. `return_via_raise` selects the candidate to save and defaults to `-1.0` for the direct
+return. A selected height outside the comparison list is included in the same run.
+
+`soft_tilt_entry` (default `false`) joins `pour_above` to `pour_tilt` with the ordinary blend speed. Otherwise the straight
+`pour_tilt` is entered at its own line speed and the wrist first winds up backwards.
+`fixed_trajectory step_min_distance` lists the nearest basket clearance and bodies of every step.
+
+```text
+fixed_return via_raise=none|0.030 fraction=0.50 untilt=0.50 result=OK|PLAN_FAILED|REJECTED return_duration=<s> cup_lowest_dz=<m> tcp_lowest_dz=<m> cup_down_travel=<m> min_distance=<m> via_joint_offset=<rad>|n/a reason="..."
+```
+
+Metrics cover the smoothed path from the start of `pour_rise` to home. The lowest cup-bottom and TCP heights are
+relative to their final heights. `cup_down_travel` sums all sampled downward movement, including the final descent.
+`min_distance` is the signed basket clearance. `via_joint_offset` reports the largest right-arm joint offset from
+the interpolated rise-to-home joint position. It is reported only; a wrist flip shows as several rad.
+
+Choose an `OK` row using the height and clearance metrics, then rerun with that height to save and preview it.
+This example selects a 30 mm raise.
+
+```bash
+ros2 run demo_1f check_pour_plans --ros-args \
+  -p save_trajectory:=true \
+  -p return_via_raise:=0.03 \
+  -p save_path:=/root/ros2_ws/src/demo_1f/config/pour_fixed_trajectory.yaml
+```
+
+The file contains a single coordinated trajectory. The approach, tilt, and sweep are smoothed together, followed
+by a stationary `pour.sweep_hold` interval and the blended rise and joint-line return. The return targets the
+starting transfer-hold joints. A via return adds `pour_return_via` to the stage timing line. The tool checks the
+joins and validates the final trajectory in the captured scene.
+The summary and segment end times use seconds and the basket clearance uses metres.
+
+```text
+fixed_trajectory result=SAVED|REJECTED end_angle=125 tilt=high|low duration=<s> hold=<s>..<s> points=<n> min_distance=<m> path="..." reason="..."
+fixed_trajectory segment_end_times pour_above=<s> pour_tilt=<s> ... pour_hold=<s> pour_rise=<s> pour_return_line=<s>
+```
+
+Unavailable diagnostics are printed as `n/a`. The segment line appears once a path has been assembled.
+`REJECTED` exits nonzero and preserves any existing file at `save_path`. With `SAVED`, the exit code still reflects
+the regular sweep checks, which also cover the fallback angles and the two-part lift and return.
+
+For RViz, enable **MotionPlanning** before running the tool and set **Planned Path → Trajectory Topic** to
+`/display_planned_path`. For a dedicated preview topic use `-p preview_topic:=/demo/pour_fixed_preview` and set
+the same topic in RViz. After saving, the tool publishes a transient-local `DisplayTrajectory` with the start
+state and keeps the publisher alive for `preview_hold_s` seconds (default `5.0`). Set **State Display Time** to
+**1x** to view the hold at its recorded duration.
+
+The ROS parameter YAML is rooted at `handover_demo` with `pour_fixed.*` keys. It records the angle, tilt kind,
+planning frame, basket XYZ in metres and yaw in radians, UTC generation timestamp, and settings as name/value
+strings. `joint_names` orders the `start` values and each row of the flattened positions, velocities, and
+accelerations. `point_count` and the integer `time_from_start_ns` array give the row count and point times.
+Stage ends and the two hold times are stored in seconds. Regenerate after changing `pour.*`, `speeds.*`,
+joint limits, or other saved settings. The optional `generator` array records the selected raise, fraction, and
+untilt as generation metadata. Replay settings comparison uses `settings`. Older files can omit `generator`.
+
 ## Basket evidence
 
 The tool plans from the retained `/demo/basket_pose` observation, as `/pour_cup` does; it must be a valid pose in the live planning frame. It prints the basket, `pour.shift`, the lip target, and whether the lip target was clamped inside the rim. The scene must already hold the `basket_*` collision objects for that observation; the tool does not move them. Confirm the observer's scene update succeeded before checking.

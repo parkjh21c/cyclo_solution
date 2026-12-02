@@ -19,6 +19,7 @@ public:
   bool ready(const MotionSequence & sequence, std::string & reason) const override;
   bool start(const Step & step) override;
   bool start_sequence(const std::vector<Step> & steps) override;
+  bool start_stored(const SmoothPath & path, const std::vector<Step> & steps) override;
   bool prepare_sequence(const std::vector<Step> & steps,
       const std::map<std::string, double> & start_overrides) override;
   void discard_prepared() override;
@@ -132,6 +133,8 @@ private:
     SmoothPath path;
     size_t progress_point{0};
     bool executing_path{false};
+    bool stored{false}, stored_execution_requested{false}, stored_goal_rejected{false};
+    std::optional<TimePoint> stored_started;
     std::future<SmoothPath> preparation;
     TimePoint preparation_started;
     std::map<std::string, double> preparation_positions;

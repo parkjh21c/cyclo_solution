@@ -111,7 +111,7 @@ TCP로 목표를 계산합니다(`pour_geometry.cpp`, 설정은 `config/demo.yam
 
 **sweep 모드** (`pour.sweep_enabled: true`, 2026-11-30 기본): 위 표는 `false`일 때(왕복) 동작입니다. sweep에서는
 `pour_above`(세운 컵을 벽 위로) → [`pour_tilt`(높은 곳에서 85°까지 관절 직선) + `pour_lower`(립을 시작점 위로 곧장 내리며 95°로,
-벽 위 `sweep_clearance` 0.03 m) + `pour_sweep_mid`(립을 시작·끝 목표의 가운데로, 110°) + `pour_sweep`(끝
+벽 위 `sweep_clearance` 0.025 m) + `pour_sweep_mid`(립을 시작·끝 목표의 가운데로, 110°) + `pour_sweep`(끝
 TCP까지, 125°)] 한 팔 체인 → `pour_hold`(`sweep_hold` 1 s) →
 [`pour_lift_mid` + `pour_lift`](끝 TCP에서 `max(sweep_lift 0.06, 필요한 raise)` 올리며 세우기) → `pour_return`.
 sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 립 점(TCP에 고정된 점)이 목표 직선에서 5 mm 넘게
@@ -136,6 +136,23 @@ sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 
 hold 없이 [`pour_lift_mid`(PTP) + `pour_lift` + `pour_return`], 그것도 움직이기 전 실패하면 LIN `pour_lift_mid` + `pour_lift` +
 `pour_return`입니다. 움직인 뒤 실패는 재시도 없이 실패(컵이 기울어진 채일 수 있음). 결과 detail의 `return:`에 쓴 복귀
 (continuous / PTP lift / LIN lift)를 남깁니다. 값은 `check_pour_plans` 격자로 골랐습니다(`docs/check_pour_plans.md`).
+
+**고정 궤적 재생**은 `pour_fixed.enabled`로 켭니다(기본 `false`). `full_demo.launch.py`와 `handover.launch.py`의
+`pour_fixed_config` 기본값은 설치된 `config/pour_fixed_trajectory.yaml`입니다. 실행 중 다음과 같이 켤 수 있습니다.
+
+```bash
+ros2 param set /handover_demo pour_fixed.speed_scale 0.5
+ros2 param set /handover_demo pour_fixed.enabled true
+```
+
+메뉴 7 종료 자세에서 8번을 시작하면 저장 당시 설정, 바구니 프레임과 XY 거리(기본 30 mm), 시작 관절을 확인하고
+최신 장면으로 매번 충돌을 검사합니다. 바구니의 Z와 yaw는 비교에서 제외합니다. 왼팔과 그리퍼 등 일정한 관절 열에는
+최신 측정값을 사용합니다. `speed_scale`의 범위는 `(0, 1]`이며 기본값은 `1.0`입니다. 감속 시 홀드 시간도 늘어납니다.
+검사를 통과하면 계획 요청 없이 저장 궤적을 한 번 실행합니다. 움직이기 전 거부는 `fixed trajectory not used` 이유와 함께
+실시간 경로로 이어집니다. Execute 수락 뒤 실패하거나 취소하면 정지를 확인합니다. 이 경우 재시도와 자동 세우기는 없습니다.
+`cup pour: fixed trajectory start`, `Prepare timing pour_return_line`, 상태의 `pour_hold` 등 단계 이름과 결과의
+`return: fixed trajectory`로 확인합니다. 단계별 완료 로그 대신 하나의 완료 로그가 남으므로 `tools/pour_metrics.py`의
+기존 구간별 집계는 재생에서 일부 구간을 표시하지 못할 수 있습니다.
 
 - 계산: 넘김 자세에서 컵 축은 TCP 4 cm 뒤, 컵 바닥은 TCP 12 cm 아래입니다. 130°에서 컵 입구가 바구니 중심에서
   오른쪽 5 cm(`shift: -0.05`), 벽 위 9 cm(`clearance: 0.09`)에 오도록 TCP를 정합니다. 바구니 (0.412, −0.247)에서

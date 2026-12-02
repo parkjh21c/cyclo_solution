@@ -27,6 +27,7 @@ def generate_launch_description():
         DeclareLaunchArgument('start_cup_perception', default_value='true'),
         DeclareLaunchArgument('start_dynamixel_pick', default_value='true'),
         DeclareLaunchArgument('speeds_config', default_value=str(package / 'config/speeds.yaml')),
+        DeclareLaunchArgument('pour_fixed_config', default_value=str(package / 'config/pour_fixed_trajectory.yaml')),
         DeclareLaunchArgument('cup_topic', default_value='/perception_test_head/cup'),
         # Head cup node is unused while approach.yaml cup_source is wrist_left_init.
         DeclareLaunchArgument('start_head_perception', default_value='false'),
@@ -38,6 +39,7 @@ def generate_launch_description():
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'start_moveit': LaunchConfiguration('start_moveit'),
             'speeds_config': LaunchConfiguration('speeds_config'),
+            'pour_fixed_config': LaunchConfiguration('pour_fixed_config'),
             'cup_topic': LaunchConfiguration('cup_topic')}),
         include('perception_test.launch.py', {
             'use_sim_time': LaunchConfiguration('use_sim_time'),

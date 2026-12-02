@@ -11,7 +11,33 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+from rclpy.utilities import remove_ros_args
+
+
+def pour_fixed_parameters(context):
+    path = Path(LaunchConfiguration("pour_fixed_config").perform(context))
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or list(data) not in (["handover_demo"], ["/handover_demo"]):
+            raise ValueError("expected one handover_demo parameter block")
+        node = next(iter(data.values()))
+        if not isinstance(node, dict) or list(node) != ["ros__parameters"]:
+            raise ValueError("expected a ros__parameters mapping")
+        parameters = node["ros__parameters"]
+        controls = {"pour_fixed.enabled", "pour_fixed.speed_scale", "pour_fixed.basket_tolerance",
+                    "pour_fixed.load_error"}
+        if not isinstance(parameters, dict) or any(
+                not isinstance(name, str) or not name.startswith("pour_fixed.") or name in controls
+                for name in parameters):
+            raise ValueError("expected flat pour_fixed trajectory parameters")
+        # Check with the ROS argument parser before passing the original parameter file to the node.
+        remove_ros_args(["handover_demo_node", "--ros-args", "--params-file", str(path)])
+        return str(path)
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError) as error:
+        return {"pour_fixed.load_error": ParameterValue(
+            f"{path}: {' '.join(str(error).splitlines())}", value_type=str)}
 
 
 def demo_node(context):
@@ -46,6 +72,7 @@ def demo_node(context):
                 LaunchConfiguration("approach_config"),
                 LaunchConfiguration("pick_config"),
                 LaunchConfiguration("speeds_config"),
+                pour_fixed_parameters(context),
                 {
                     "use_sim_time": LaunchConfiguration("use_sim_time"),
                     "robot_description": description,
@@ -90,6 +117,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("demo_config", default_value=PathJoinSubstitution(
                 [FindPackageShare("demo_1f"), "config", "demo.yaml"])),
+            DeclareLaunchArgument("pour_fixed_config", default_value=PathJoinSubstitution(
+                [FindPackageShare("demo_1f"), "config", "pour_fixed_trajectory.yaml"])),
             DeclareLaunchArgument("cup_topic", default_value="/perception/cup"),
             DeclareLaunchArgument("start_moveit", default_value="true"),
             DeclareLaunchArgument("use_sim_time", default_value="true"),

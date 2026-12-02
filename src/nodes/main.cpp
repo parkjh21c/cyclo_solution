@@ -85,7 +85,8 @@ int main(int argc, char ** argv) {
       throw std::invalid_argument("speeds.yaml entries match no step (typo?):" + names);
     }
     demo_1f::CupPourMotion cup_pour_motion(
-        config, approach_config, pour_config, robot_context, trajectory_executor, approach_scene);
+        config, approach_config, pour_config, robot_context, trajectory_executor, approach_scene,
+        node.get());
     // The same right_return runs beside APPROACH_CUP and PLACE_CUP without matching arrival times.
     demo_1f::SideReturn side_return(
         config, approach_config.other_arm_return_sequence, trajectory_executor);
