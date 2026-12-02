@@ -23,6 +23,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -215,13 +216,222 @@ bool plan_joints(const rclcpp::Node::SharedPtr & node,
   return send(node, client, config, state, goal, label);
 }
 
+// Inputs to re-plan the sweep geometry for each rise height and inward move.
+struct RiseGrid {
+  geometry_msgs::msg::Pose tcp, basket;
+  double cup_height{0};
+  std::vector<double> heights, inwards, untilts;
+};
+
+// First colliding knot (scene ACM): time, segment, TCP drop below the start; lowest TCP overall.
+std::string first_hit(const demo_1f::SmoothPath & path, planning_scene::PlanningScene & scene,
+    moveit::core::RobotState state, const std::string & tcp) {
+  const auto & trajectory = path.trajectory.joint_trajectory;
+  if (trajectory.points.empty()) return "n/a";
+  const auto z_at = [&](const trajectory_msgs::msg::JointTrajectoryPoint & point) {
+    state.setVariablePositions(trajectory.joint_names, point.positions);
+    state.update();
+    return state.getGlobalLinkTransform(tcp).translation().z();
+  };
+  const double z0 = z_at(trajectory.points.front());
+  double lowest = z0, lowest_t = 0;
+  std::string hit = "none";
+  for (const auto & point : trajectory.points) {
+    const double z = z_at(point), t = rclcpp::Duration(point.time_from_start).seconds();
+    if (z < lowest) {
+      lowest = z;
+      lowest_t = t;
+    }
+    if (hit != "none" || !scene.isStateColliding(state)) continue;
+    const bool in_rise = !path.segment_end_times.empty() && t <= path.segment_end_times.front();
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(3) << t << "s(" << (in_rise ? "rise" : "line")
+        << ",dz=" << z - z0 << ')';
+    hit = out.str();
+  }
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(3) << "first_hit=" << hit << " rise_end="
+      << (path.segment_end_times.empty() ? 0.0 : path.segment_end_times.front())
+      << "s lowest_dz=" << lowest - z0 << '@' << lowest_t << 's';
+  return out.str();
+}
+
+// Robot and attached cup to basket_* objects over the sampled path; scene allowances ignored.
+std::string basket_distance(const demo_1f::SmoothPath & path, planning_scene::PlanningScene & scene,
+    moveit::core::RobotState state) {
+  auto acm = scene.getAllowedCollisionMatrix();
+  for (const auto & id : scene.getWorld()->getObjectIds()) {
+    const bool basket = id.rfind("basket_", 0) == 0;
+    acm.setEntry(id, !basket);
+    acm.setDefaultEntry(id, !basket);
+  }
+  collision_detection::DistanceRequest request;
+  request.acm = &acm;
+  request.enable_signed_distance = true;
+  request.type = collision_detection::DistanceRequestType::GLOBAL;
+  const auto & trajectory = path.trajectory.joint_trajectory;
+  double nearest = std::numeric_limits<double>::infinity();
+  for (const auto & row : demo_1f::sample_joint_path(trajectory, .05)) {
+    state.setVariablePositions(trajectory.joint_names, row);
+    state.update();
+    collision_detection::DistanceResult result;
+    scene.getCollisionEnv()->distanceRobot(request, result, state);
+    const double distance = result.minimum_distance.distance;
+    if (std::isfinite(distance) && distance < 1e6) nearest = std::min(nearest, distance);
+  }
+  if (!std::isfinite(nearest)) return "n/a";
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(4) << nearest;
+  return out.str();
+}
+
+// Continuous return grid: tilted rise (PTP endpoints) + one coordinated joint line home,
+// smoothed and validated as the executor's mixed path (start_sequence, moveit_goal.cpp).
+void check_continuous(const rclcpp::Node::SharedPtr & node,
+    const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
+    const demo_1f::PourConfig & pour, const moveit_msgs::msg::PlanningScene & message,
+    const moveit::core::RobotModelConstPtr & model, const moveit::core::RobotState & start,
+    const std::vector<double> & home, const RiseGrid & grid, size_t index, double angle) {
+  const auto * group = model->getJointModelGroup(config.coordinated_group);
+  if (!group) throw std::runtime_error("Missing coordinated group");
+  std::vector<std::string> names; // Joint-line variables, as coordinated_variables().
+  for (const auto * joint : group->getActiveJointModels()) {
+    for (const auto & name : joint->getVariableNames()) names.push_back(name);
+  }
+  const auto & right = config.arms.at("right").joints;
+  std::vector<double> left; // The left arm stays where the chain left it.
+  for (const auto & name : config.arms.at("left").joints) left.push_back(start.getVariablePosition(name));
+  for (const double h : grid.heights) {
+    for (const double d : grid.inwards) {
+      for (const double u : grid.untilts) {
+      std::ostringstream tag;
+      tag << std::fixed << std::setprecision(3) << " end_angle=" << static_cast<int>(angle)
+          << " rise=" << h << " inward=" << d << " untilt=" << u;
+      const auto report = [&](const std::string & result, const std::string & duration,
+                              const std::string & distance, const std::string & why,
+                              const std::string & where = "") {
+        std::cout << "continuous" << tag.str() << " result=" << result << " duration=" << duration
+                  << " min_distance=" << distance << (where.empty() ? "" : " " + where)
+                  << " reason=" << std::quoted(why) << '\n';
+      };
+      auto c = pour;
+      c.sweep_rise = h;
+      c.sweep_rise_inward = d;
+      c.sweep_rise_untilt = u;
+      std::string reason;
+      const auto geometry = demo_1f::plan_pour_sweep(grid.tcp, grid.basket, grid.cup_height, c, reason);
+      if (!geometry || index >= geometry->rises.size()) {
+        report("PLAN_FAILED", "n/a", "n/a", reason.empty() ? "no rise pose" : reason);
+        continue;
+      }
+      const auto & target = geometry->rises[index];
+      demo_1f::Step rise;
+      rise.name = "pour_rise";
+      rise.type = "pose";
+      rise.arm = "right";
+      rise.frame = config.planning_frame;
+      rise.target = {target.position.x, target.position.y, target.position.z,
+          target.orientation.x, target.orientation.y, target.orientation.z, target.orientation.w};
+      rise.velocity_scale = pour.tilt_speed;
+      rise.acceleration_scale = pour.tilt_acceleration;
+      rise.timeout = 60;
+      rise.endpoints_only = true;
+      rise.exit_along_line = true;
+      rise.tcp_line_tolerance = pour.sweep_rise_line_tolerance;
+      demo_1f::Step line;
+      line.name = "pour_return_line";
+      line.type = "dual_joint";
+      line.arm = "right";
+      line.joint_line = true;
+      line.joint_line_replan = false;
+      line.right_target = home;
+      line.left_target = left;
+      line.tolerance = M_PI / 180;
+      line.planning_tolerance = .0005;
+      line.velocity_scale = pour.return_scale.velocity;
+      line.acceleration_scale = pour.return_scale.acceleration;
+      line.timeout = 60;
+      const std::vector<demo_1f::Step> steps = {rise, line};
+      demo_1f::MotionSequence sequence;
+      sequence.steps = steps;
+      reason = demo_1f::validate_motion_sequence(sequence, config);
+      if (!reason.empty()) {
+        report("PLAN_FAILED", "n/a", "n/a", reason);
+        continue;
+      }
+      auto state = start;
+      moveit_msgs::msg::RobotTrajectory planned;
+      if (!plan(node, client, config, message, state, target, "pour_rise" + tag.str(), "PTP",
+              rise.velocity_scale, rise.acceleration_scale, &planned)) {
+        report("PLAN_FAILED", "n/a", "n/a", "pour_rise PTP planning failed");
+        continue;
+      }
+      try {
+        // Widen the pose segment to the coordinated variables (widen_to_coordinated).
+        moveit_msgs::msg::RobotTrajectory wide;
+        wide.joint_trajectory.joint_names = names;
+        const auto & source = planned.joint_trajectory;
+        for (const auto & point : source.points) {
+          trajectory_msgs::msg::JointTrajectoryPoint row;
+          row.time_from_start = point.time_from_start;
+          for (const auto & name : names) {
+            const auto moved = std::find(source.joint_names.begin(), source.joint_names.end(), name);
+            row.positions.push_back(moved != source.joint_names.end()
+                ? point.positions.at(moved - source.joint_names.begin())
+                : start.getVariablePosition(name));
+          }
+          wide.joint_trajectory.points.push_back(std::move(row));
+        }
+        demo_1f::validate_held_arm_path(wide.joint_trajectory, rise, config);
+        // Two-point joint line from the rise end to the targets, no planner (moveit_goal.cpp).
+        moveit_msgs::msg::RobotTrajectory joint_line;
+        joint_line.joint_trajectory.joint_names = names;
+        trajectory_msgs::msg::JointTrajectoryPoint first, last;
+        for (const auto & name : names) {
+          const double value = state.getVariablePosition(name);
+          double goal = value;
+          const auto r = std::find(right.begin(), right.end(), name);
+          const auto & left_names = config.arms.at("left").joints;
+          const auto l = std::find(left_names.begin(), left_names.end(), name);
+          if (r != right.end()) goal = home.at(r - right.begin());
+          if (l != left_names.end()) goal = left.at(l - left_names.begin());
+          first.positions.push_back(value);
+          last.positions.push_back(goal);
+        }
+        joint_line.joint_trajectory.points = {first, last};
+        planning_scene::PlanningScene scene(model);
+        if (!scene.setPlanningSceneMsg(message)) throw std::runtime_error("Cannot load the planning scene");
+        scene.setCurrentState(start);
+        const auto path = demo_1f::smooth_segments({wide, joint_line}, steps, config, model);
+        std::ostringstream duration;
+        duration << std::fixed << std::setprecision(3)
+                 << rclcpp::Duration(path.trajectory.joint_trajectory.points.back().time_from_start)
+                        .seconds();
+        // Distance also on a rejected path: it shows how deep a collision goes.
+        const auto distance = basket_distance(path, scene, start);
+        const auto where = first_hit(path, scene, start, config.arms.at("right").tcp);
+        try {
+          demo_1f::validate_smooth_path(path, steps, config, scene);
+        } catch (const std::exception & error) {
+          report("REJECTED", duration.str(), distance, error.what(), where);
+          continue;
+        }
+        report("OK", duration.str(), distance, "", where);
+      } catch (const std::exception & error) {
+        report("REJECTED", "n/a", "n/a", error.what());
+      }
+      }
+    }
+  }
+}
+
 // Sweep mode: tilt high + lower + sweep per end angle, then the two-part lift and the return.
 int check_sweep(const rclcpp::Node::SharedPtr & node,
     const rclcpp_action::Client<Move>::SharedPtr & client, const Config & config,
     const demo_1f::PourConfig & pour, const moveit_msgs::msg::PlanningScene & message,
     const moveit::core::RobotModelConstPtr & model, moveit::core::RobotState state,
     const std::vector<double> & home, const demo_1f::PourSweepPlan & geometry,
-    std::set<int, std::greater<int>> & remaining) {
+    const RiseGrid & grid, std::set<int, std::greater<int>> & remaining) {
   // The upright cup stays raised above the walls; the tilt chain brings the lip down.
   if (!plan(node, client, config, message, state, geometry.above, "pour_above", "PTP",
           pour.ptp_speed, pour.ptp_acceleration)) {
@@ -306,6 +516,8 @@ int check_sweep(const rclcpp::Node::SharedPtr & node,
     std::cout << "sweep" << tag << " result="
               << (back ? "OK" : up ? "RETURN_FAILED" : "LIFT_FAILED") << '\n';
     success = back && success;
+    // Extra grid from the chain end; it never changes the exit code.
+    check_continuous(node, client, config, pour, message, model, candidate, home, grid, i, angle);
   }
   return success ? 0 : 1;
 }
@@ -314,6 +526,10 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
     std::string & kind) {
   const auto remote = node->declare_parameter<std::string>("config_node", "/handover_demo");
   const auto cup_id = node->declare_parameter<std::string>("attached_cup_id", "demo_place_cup");
+  RiseGrid grid; // Sweep mode: continuous return grid (rise height x inward move).
+  grid.heights = node->declare_parameter<std::vector<double>>("rise_heights", {.04, .06, .08});
+  grid.inwards = node->declare_parameter<std::vector<double>>("rise_inwards", {0., .03, .06});
+  grid.untilts = node->declare_parameter<std::vector<double>>("rise_untilts", {.5});
   auto parameters = std::make_shared<rclcpp::SyncParametersClient>(node, remote);
   if (!parameters->wait_for_service(10s)) throw std::runtime_error("Configuration node unavailable");
   const auto names = parameters->list_parameters({}, 0, 10s).names;
@@ -512,7 +728,11 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
     state.zeroAccelerations();
     auto client = rclcpp_action::create_client<Move>(node, config.move_group_action);
     if (!client->wait_for_action_server(10s)) throw std::runtime_error("MoveGroup unavailable");
-    return check_sweep(node, client, config, pour, message, model, state, home, *sweep, remaining);
+    grid.tcp = tcp;
+    grid.basket = basket;
+    grid.cup_height = approach.cup_height;
+    return check_sweep(node, client, config, pour, message, model, state, home, *sweep, grid,
+        remaining);
   }
   const auto geometry = demo_1f::plan_pour(tcp, basket, approach.cup_height, pour, reason);
   if (!geometry) throw std::runtime_error(reason);

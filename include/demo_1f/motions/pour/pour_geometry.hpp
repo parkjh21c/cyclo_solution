@@ -37,6 +37,12 @@ struct PourConfig {
   double sweep_hold{1.0};          // Pause at the end before the lift and return.
   double sweep_lift{.06};          // Least TCP rise while standing the cup up at the end.
   double sweep_clearance{.115};    // Lip above the wall top during the sweep.
+  // Continuous return: tilted rise up and inward, then one joint line to the pre-pour joints.
+  bool sweep_continuous_return{false}; // After the hold: pour_rise + pour_return_line in one path.
+  double sweep_rise{.06};              // Rise height h.
+  double sweep_rise_untilt{.5};        // Share of the untilt done during the rise (0 keeps the tilt).
+  double sweep_rise_inward{.03};       // Horizontal move d toward the start target.
+  double sweep_rise_line_tolerance{.005}; // Step::tcp_line_tolerance of the rise.
   // Loaded from speeds.yaml.
   double ptp_speed{}, ptp_acceleration{}; // pour_above
   MotionScale return_scale;
@@ -74,6 +80,7 @@ struct PourSweepPlan {
   std::vector<geometry_msgs::msg::Pose> lifts;     // End TCP raised by max(lift, raise), upright.
   std::vector<geometry_msgs::msg::Pose> lift_mids; // Halfway up, half untilted (shorter IK hops).
   std::vector<geometry_msgs::msg::Pose> uprights;  // End TCP position, upright hand.
+  std::vector<geometry_msgs::msg::Pose> rises;     // End TCP up by sweep_rise, inward, partly untilted.
   std::vector<double> end_raises;                  // Upright cup bottom raise at each end TCP.
   geometry_msgs::msg::Point start_lip, mid_lip, end_lip;
   geometry_msgs::msg::Vector3 lip_in_tcp;          // Lip in the TCP frame (any tilt).

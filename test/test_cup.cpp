@@ -3948,6 +3948,74 @@ TEST(PourGeometry, SweepKeepsBothTargetsInsideARotatedBasket) {
   EXPECT_FALSE(plan->start_clamped);
 }
 
+// |q1.q2| is 1 for the same rotation (q and -q included).
+double same_rotation(const geometry_msgs::msg::Quaternion & a, const geometry_msgs::msg::Quaternion & b) {
+  return std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+}
+
+TEST(PourGeometry, SweepRiseGoesUpAndInwardKeepingTheTilt) {
+  auto pc = sweep_config();
+  pc.sweep_start_shift = .075;
+  pc.sweep_end_shift = -.11;
+  pc.sweep_rise = .06;
+  pc.sweep_rise_untilt = 0;
+  const auto basket = basket_at(.412, -.247, .725, 90);
+  std::string reason;
+  pc.sweep_rise_inward = 0;
+  const auto straight = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+  pc.sweep_rise_inward = .03;
+  const auto inward = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+  ASSERT_TRUE(straight && inward) << reason;
+  ASSERT_EQ(straight->rises.size(), straight->ends.size());
+  ASSERT_EQ(inward->rises.size(), inward->ends.size());
+  tf2::Vector3 toward_start = vec(inward->start_lip) - vec(inward->end_lip);
+  toward_start.setZ(0);
+  toward_start.normalize();
+  for (size_t i = 0; i < inward->ends.size(); ++i) {
+    // d = 0: straight above the end TCP by h.
+    const auto up = vec(straight->rises[i].position) - vec(straight->ends[i].position);
+    EXPECT_LT((up - tf2::Vector3(0, 0, .06)).length(), 1e-9);
+    EXPECT_NEAR(same_rotation(straight->rises[i].orientation, straight->ends[i].orientation), 1, 1e-9);
+    // d > 0: h up, d horizontally from the end lip target toward the start target.
+    const auto move = vec(inward->rises[i].position) - vec(inward->ends[i].position);
+    EXPECT_NEAR(move.z(), .06, 1e-9);
+    const tf2::Vector3 flat(move.x(), move.y(), 0);
+    EXPECT_LT((flat - toward_start * .03).length(), 1e-9);
+    EXPECT_GT(move.y(), 0); // Robot left, away from the -y wall.
+    EXPECT_NEAR(same_rotation(inward->rises[i].orientation, inward->ends[i].orientation), 1, 1e-9);
+    EXPECT_EQ(inward->lifts[i], straight->lifts[i]); // Existing poses unchanged.
+  }
+  pc.sweep_rise_untilt = .5; // Half untilted: the same orientation as lift_mids.
+  const auto half = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
+  ASSERT_TRUE(half) << reason;
+  for (size_t i = 0; i < half->ends.size(); ++i) {
+    EXPECT_EQ(half->rises[i].position, inward->rises[i].position);
+    EXPECT_NEAR(same_rotation(half->rises[i].orientation, half->lift_mids[i].orientation), 1, 1e-9);
+  }
+}
+
+TEST(PourGeometry, SweepRiseFollowsTheSweepLineInARotatedBasket) {
+  auto pc = sweep_config();
+  pc.sweep_start_shift = .15; // Clamped at some yaws: the targets follow the basket box.
+  pc.sweep_end_shift = -.15;
+  pc.sweep_rise = .04;
+  pc.sweep_rise_inward = .05;
+  for (double yaw : {0., 30., 90.}) {
+    std::string reason;
+    const auto plan = plan_pour_sweep(hold_pose(), basket_at(.45, -.25, .72, yaw), .165, pc, reason);
+    ASSERT_TRUE(plan) << reason;
+    tf2::Vector3 toward_start = vec(plan->start_lip) - vec(plan->end_lip);
+    toward_start.setZ(0);
+    ASSERT_GT(toward_start.length(), .05) << yaw;
+    toward_start.normalize();
+    for (size_t i = 0; i < plan->ends.size(); ++i) {
+      const auto move = vec(plan->rises[i].position) - vec(plan->ends[i].position);
+      EXPECT_NEAR(move.z(), .04, 1e-9) << yaw;
+      EXPECT_LT((tf2::Vector3(move.x(), move.y(), 0) - toward_start * .05).length(), 1e-9) << yaw;
+    }
+  }
+}
+
 TEST(PourGeometry, SweepSettingsDoNotChangeTheRoundTripPlan) {
   PourConfig off = test_pour_config();
   auto on = sweep_config();
@@ -3993,6 +4061,15 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_tilt_acceleration = 0; }));
   EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_high_angle_deg = 101; })); // Above start.
   EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_high_angle_deg = 5; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise = -.01; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise = .21; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_inward = -.01; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_inward = .16; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_line_tolerance = 0; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_line_tolerance = .06; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_untilt = -.1; }));
+  EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_untilt = 1.1; }));
+  EXPECT_FALSE(rejected([](PourConfig & c) { c.sweep_rise = 0; c.sweep_rise_inward = 0; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.fallback_angles_deg = {115, 100}; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.design_angle_deg = 120; })); // Unused in sweep.
   PourConfig off = test_pour_config(); // The round trip ignores the sweep angle relations.
@@ -4011,6 +4088,12 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_DOUBLE_EQ(loaded.sweep_tilt_speed, .5);
   EXPECT_DOUBLE_EQ(loaded.sweep_tilt_acceleration, .25);
   EXPECT_DOUBLE_EQ(loaded.sweep_high_angle_deg, 85);
+  EXPECT_FALSE(loaded.sweep_continuous_return);
+  EXPECT_DOUBLE_EQ(loaded.sweep_rise, .06);
+  EXPECT_DOUBLE_EQ(loaded.sweep_rise_inward, .03);
+  EXPECT_DOUBLE_EQ(loaded.sweep_rise_line_tolerance, .005);
+  EXPECT_DOUBLE_EQ(loaded.sweep_rise_untilt, .5);
+  EXPECT_TRUE(node->describe_parameter("pour.sweep_rise").read_only);
   EXPECT_TRUE(node->describe_parameter("pour.sweep_enabled").read_only);
   const auto bad = cup_speed_options({rclcpp::Parameter("pour.sweep_enabled", true),
       rclcpp::Parameter("pour.sweep_start_angle_deg", 140.)});
@@ -4026,6 +4109,7 @@ protected:
     pc.sweep_clearance = .03;
     pc.sweep_tilt_speed = .9;
     pc.sweep_tilt_acceleration = .45;
+    pc.sweep_continuous_return = false; // These tests keep the stop-go lift after the hold.
   }
 
   std::optional<PourSweepPlan> expected_plan() {
@@ -4348,6 +4432,167 @@ TEST_F(CupSweepFixture, CancelDuringTheChainLeavesTheCupTilted) {
   EXPECT_EQ(pour.result().state, "CANCELLED");
   EXPECT_NE(pour.result().detail.find("cup may still be tilted"), std::string::npos);
   EXPECT_EQ(executor.steps.back().name, "pour_sweep"); // No hold, untilt or return.
+}
+
+class CupSweepContinuousFixture : public CupSweepFixture {
+protected:
+  void SetUp() override {
+    CupSweepFixture::SetUp();
+    pc.sweep_continuous_return = true;
+    robot.smooth_motion = true; // Blending pour_rise into the line needs smoothing.
+  }
+
+  void left_at(double position) {
+    sensor_msgs::msg::JointState moved;
+    moved.header.stamp = node->now();
+    moved.name = {robot.arms.at("left").joints[0]};
+    moved.position = {position};
+    moved.velocity = {0};
+    context->observe_joints(moved);
+  }
+
+  // Fails each named step once (the PTP lift_mid only, not its LIN retry); completes the rest.
+  void run_failing_once(CupPourMotion & pour, std::vector<std::string> names) {
+    for (int i = 0; i < 80 && pour.running(); ++i) {
+      feedback();
+      const auto & last = executor.steps.empty() ? Step{} : executor.steps.back();
+      const auto it = std::find(names.begin(), names.end(), last.name);
+      if (executor.current.state == ExecutionState::Running && it != names.end() &&
+          (last.name != "pour_lift_mid" || last.type == "pose")) {
+        names.erase(it);
+        executor.current = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", "no " + last.name};
+      } else {
+        complete();
+      }
+      pour.tick();
+    }
+  }
+};
+
+TEST_F(CupSweepContinuousFixture, RiseAndReturnLineLeaveTheHoldAsOneBundle) {
+  basket();
+  const auto plan = expected_plan();
+  ASSERT_TRUE(plan);
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 80 && pour.running(); ++i) {
+    feedback();
+    left_at(.3); // The left arm moved after start(): the line keeps it where it is now.
+    complete();
+    pour.tick();
+  }
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  EXPECT_EQ(names(), (std::vector<std::string>{"pour_above", "pour_tilt", "pour_lower",
+      "pour_sweep_mid", "pour_sweep", "pour_hold", "pour_rise", "pour_return_line"}));
+  ASSERT_EQ(executor.continuous.size(), 2u); // The sweep chain, then rise + line together.
+  const auto & bundle = executor.continuous[1];
+  ASSERT_EQ(bundle.size(), 2u);
+  const auto & rise = bundle[0];
+  EXPECT_EQ(rise.name, "pour_rise");
+  EXPECT_EQ(rise.type, "pose");
+  EXPECT_TRUE(rise.endpoints_only);
+  EXPECT_TRUE(rise.exit_along_line);
+  EXPECT_TRUE(rise.blend_with_next);
+  EXPECT_DOUBLE_EQ(rise.tcp_line_tolerance, pc.sweep_rise_line_tolerance);
+  EXPECT_DOUBLE_EQ(rise.velocity_scale, pc.tilt_speed);
+  EXPECT_DOUBLE_EQ(rise.acceleration_scale, pc.tilt_acceleration);
+  const auto & r = plan->rises[0];
+  EXPECT_EQ(rise.target, (std::vector<double>{r.position.x, r.position.y, r.position.z,
+      r.orientation.x, r.orientation.y, r.orientation.z, r.orientation.w}));
+  const auto & line = bundle[1];
+  EXPECT_EQ(line.name, "pour_return_line");
+  EXPECT_EQ(line.type, "dual_joint");
+  EXPECT_EQ(line.arm, "right");
+  EXPECT_TRUE(line.joint_line);
+  EXPECT_FALSE(line.joint_line_replan);
+  EXPECT_EQ(line.right_target, std::vector<double>{0.0}); // Pre-pour right joints.
+  EXPECT_EQ(line.left_target, std::vector<double>{.3});   // Left joints as it stands now.
+  EXPECT_DOUBLE_EQ(line.tolerance, M_PI / 180);
+  EXPECT_DOUBLE_EQ(line.planning_tolerance, .0005);
+  EXPECT_DOUBLE_EQ(line.velocity_scale, pc.return_scale.velocity);
+  EXPECT_DOUBLE_EQ(line.acceleration_scale, pc.return_scale.acceleration);
+}
+
+TEST_F(CupSweepContinuousFixture, ContinuousRejectedBeforeMotionFallsBackToThePtpLift) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing(pour, "pour_return_line", 1);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  const auto all = names();
+  EXPECT_EQ(std::vector<std::string>(all.end() - 6, all.end()),
+      (std::vector<std::string>{"pour_hold", "pour_rise", "pour_return_line", "pour_lift_mid",
+          "pour_lift", "pour_return"}));
+  EXPECT_EQ(std::count(all.begin(), all.end(), "pour_hold"), 1); // No second hold.
+  EXPECT_EQ(executor.steps[executor.steps.size() - 3].type, "pose"); // PTP lift_mid.
+  const auto & detail = pour.result().detail;
+  EXPECT_NE(detail.find("continuous return (pour_rise + pour_return_line) failed before moving "
+                        "(failure 1)"), std::string::npos) << detail;
+  EXPECT_NE(detail.find("return: PTP lift"), std::string::npos) << detail;
+}
+
+TEST_F(CupSweepContinuousFixture, ContinuousThenPtpLiftRejectedFallBackToTheLinLift) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run_failing_once(pour, {"pour_return_line", "pour_lift_mid"});
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  const auto all = names();
+  EXPECT_EQ(std::vector<std::string>(all.end() - 7, all.end()),
+      (std::vector<std::string>{"pour_hold", "pour_rise", "pour_return_line", "pour_lift_mid",
+          "pour_lift_mid", "pour_lift", "pour_return"}));
+  EXPECT_EQ(executor.steps[executor.steps.size() - 4].type, "pose");
+  EXPECT_EQ(executor.steps[executor.steps.size() - 3].type, "linear");
+  const auto & detail = pour.result().detail;
+  EXPECT_NE(detail.find("continuous return (pour_rise + pour_return_line) failed before moving"),
+      std::string::npos) << detail;
+  EXPECT_NE(detail.find("pour_lift_mid (PTP) failed before moving (no pour_lift_mid)"),
+      std::string::npos) << detail;
+  EXPECT_NE(detail.find("return: LIN lift"), std::string::npos) << detail;
+}
+
+TEST_F(CupSweepContinuousFixture, ContinuousFailureAfterTheArmMovedIsNotRetried) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  for (int i = 0; i < 80 && pour.running(); ++i) {
+    feedback();
+    if (executor.current.state == ExecutionState::Running &&
+        executor.steps.back().name == "pour_return_line") {
+      move_right_arm();
+      executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "tracking error"};
+      pour.tick();
+      break;
+    }
+    complete();
+    pour.tick();
+  }
+  EXPECT_EQ(pour.result().state, "FAILED");
+  EXPECT_EQ(executor.steps.back().name, "pour_return_line");
+  const auto all = names();
+  EXPECT_EQ(std::count(all.begin(), all.end(), "pour_lift_mid"), 0);
+  EXPECT_EQ(pour.result().last_completed_step, "pour_hold");
+  EXPECT_NE(pour.result().detail.find("may still be tilted over the basket"), std::string::npos)
+      << pour.result().detail;
+}
+
+TEST_F(CupSweepContinuousFixture, ContinuousReturnCompletesThePour) {
+  basket();
+  CupPourMotion pour(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
+  run(pour);
+  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
+  EXPECT_EQ(pour.result().state, "SUCCEEDED");
+  EXPECT_EQ(context->snapshot().phase, "CUP_POUR_COMPLETE");
+  EXPECT_EQ(executor.steps.back().name, "pour_return_line");
+  const auto & detail = pour.result().detail;
+  EXPECT_NE(detail.find("return: continuous"), std::string::npos) << detail;
+  EXPECT_EQ(detail.find("failed before moving"), std::string::npos) << detail;
 }
 
 TEST_F(CupSweepFixture, PreviewReportsTheSweepEndPose) {

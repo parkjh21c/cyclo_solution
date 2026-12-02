@@ -1,4 +1,5 @@
 #include "demo_1f/runtime/config.hpp"
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -197,17 +198,33 @@ std::string validate_motion_sequence(const MotionSequence & sequence, const Conf
       return prefix + "Timeout must allow motion and settling";
     }
   }
-  for (size_t i = 0; i < sequence.steps.size(); ++i) {
-    if (!sequence.steps[i].blend_with_next) {
+  const auto & steps = sequence.steps;
+  const auto coordinated = [](const Step & step) {
+    return step.type == "dual_joint" || step.type == "dual_joint_gripper";
+  };
+  const char * blend_error = "Only adjacent coordinated arm moves (or one straight pose step into "
+                             "joint lines) can be blended with smooth_motion enabled";
+  // Blended bundle: coordinated moves only, or the executor's mixed path (straight pose, joint lines).
+  for (size_t first = 0; first < steps.size();) {
+    size_t last = first;
+    while (last < steps.size() && steps[last].blend_with_next) ++last;
+    if (last == first) {
+      ++first;
       continue;
     }
-    const auto coordinated = [](const Step & step) {
-      return step.type == "dual_joint" || step.type == "dual_joint_gripper";
-    };
-    if (!config.smooth_motion || i + 1 == sequence.steps.size() ||
-        !coordinated(sequence.steps[i]) || !coordinated(sequence.steps[i + 1])) {
-      return "Only adjacent coordinated arm moves can be blended with smooth_motion enabled";
+    if (!config.smooth_motion || last == steps.size()) {
+      return blend_error;
     }
+    const auto begin = steps.begin() + first, end = steps.begin() + last + 1;
+    const bool all_coordinated = std::all_of(begin, end, coordinated);
+    const bool mixed = begin->type == "pose" && begin->endpoints_only &&
+        begin->tcp_path_margin <= 0 && std::all_of(begin + 1, end, [&](const Step & step) {
+          return coordinated(step) && step.joint_line;
+        });
+    if (!all_coordinated && !mixed) {
+      return blend_error;
+    }
+    first = last + 1;
   }
   return {};
 }

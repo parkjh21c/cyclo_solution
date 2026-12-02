@@ -15,7 +15,8 @@ std::string PourConfig::validate() const {
            inner_margin, sweep_start_angle_deg, sweep_high_angle_deg, sweep_start_shift,
            sweep_end_shift,
            sweep_speed, sweep_acceleration, sweep_hold, sweep_lift, sweep_clearance,
-           sweep_tilt_speed, sweep_tilt_acceleration}) {
+           sweep_tilt_speed, sweep_tilt_acceleration, sweep_rise, sweep_rise_inward,
+           sweep_rise_line_tolerance, sweep_rise_untilt}) {
     if (!std::isfinite(v)) return "Pour settings must be finite";
   }
   if (sweep_enabled) {
@@ -44,6 +45,11 @@ std::string PourConfig::validate() const {
       sweep_clearance > .2 || sweep_tilt_speed <= 0 || sweep_tilt_speed > 1 ||
       sweep_tilt_acceleration <= 0 || sweep_tilt_acceleration > 1) {
     return "Invalid pour sweep shift, speed, hold, lift or clearance";
+  }
+  if (sweep_rise < 0 || sweep_rise > .2 || sweep_rise_inward < 0 || sweep_rise_inward > .15 ||
+      sweep_rise_line_tolerance <= 0 || sweep_rise_line_tolerance > .05 ||
+      sweep_rise_untilt < 0 || sweep_rise_untilt > 1) {
+    return "Invalid pour sweep rise, inward move, untilt or line tolerance";
   }
   if (std::abs(hand_yaw_deg) > 180 || std::abs(shift) > .15 || clearance < 0 || clearance > .2 ||
       approach_margin < 0 || wall_height <= 0 || lip_radius <= 0 || axis_behind_tcp < 0 ||
@@ -90,6 +96,12 @@ PourConfig load_pour_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   number("sweep_hold", c.sweep_hold);
   number("sweep_lift", c.sweep_lift);
   number("sweep_clearance", c.sweep_clearance);
+  c.sweep_continuous_return =
+      node.declare_parameter("pour.sweep_continuous_return", c.sweep_continuous_return, d);
+  number("sweep_rise", c.sweep_rise);
+  number("sweep_rise_inward", c.sweep_rise_inward);
+  number("sweep_rise_line_tolerance", c.sweep_rise_line_tolerance);
+  number("sweep_rise_untilt", c.sweep_rise_untilt);
   const auto above = speeds.resolve("pour.above");
   c.ptp_speed = above.velocity;
   c.ptp_acceleration = above.acceleration;
@@ -267,6 +279,10 @@ std::optional<PourSweepPlan> plan_pour_sweep(const geometry_msgs::msg::Pose & tc
   plan.end_angles.push_back(c.angle_deg);
   plan.end_angles.insert(
       plan.end_angles.end(), c.fallback_angles_deg.begin(), c.fallback_angles_deg.end());
+  // Inward: end lip target back toward the start target, horizontal only (zero if they meet).
+  tf2::Vector3 inward = start_goal - end_goal;
+  inward.setZ(0);
+  inward = inward.length() > 1e-9 ? inward.normalized() : tf2::Vector3(0, 0, 0);
   for (double a : plan.end_angles) {
     const tf2::Vector3 end = b->tcp_for(end_goal, a);
     const double raise = b->raise_at(end, c.approach_margin);
@@ -280,6 +296,9 @@ std::optional<PourSweepPlan> plan_pour_sweep(const geometry_msgs::msg::Pose & tc
         to_pose(end + tf2::Vector3(0, 0, lift / 2), tilted.slerp(b->hand, .5)));
     plan.lifts.push_back(to_pose(end + tf2::Vector3(0, 0, lift), b->hand));
     plan.uprights.push_back(to_pose(end, b->hand));
+    plan.rises.push_back(to_pose(
+        end + tf2::Vector3(0, 0, c.sweep_rise) + inward * c.sweep_rise_inward,
+        tilted.slerp(b->hand, c.sweep_rise_untilt)));
     plan.end_raises.push_back(raise);
   }
   return plan;

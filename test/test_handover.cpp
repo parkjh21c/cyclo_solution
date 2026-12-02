@@ -707,6 +707,64 @@ TEST_F(ContextFixture, BlendingCannotCrossGripperBarrierOrEndOfSequence) {
   EXPECT_FALSE(validate_motion_sequence(sequence, config).empty());
 }
 
+TEST_F(ContextFixture, BlendingAllowsOnlyTheMixedStraightPoseIntoJointLines) {
+  config.smooth_motion = true;
+  Step pose;
+  pose.name = "rise";
+  pose.type = "pose";
+  pose.arm = "right";
+  pose.frame = "base_link";
+  pose.target = {0.4, -0.2, 0.9, 0, 0, 0, 1};
+  pose.endpoints_only = true;
+  pose.blend_with_next = true;
+  Step line;
+  line.name = "line";
+  line.type = "dual_joint";
+  line.left_target = std::vector<double>(7, 0.1);
+  line.right_target = std::vector<double>(7, -0.1);
+  line.joint_line = true;
+  const auto check = [&](std::vector<Step> steps) {
+    MotionSequence sequence;
+    sequence.steps = std::move(steps);
+    return validate_motion_sequence(sequence, config);
+  };
+  const auto blocked = [&](std::vector<Step> steps) { // Rejected by the blend rule itself.
+    return check(std::move(steps)).find("can be blended") != std::string::npos;
+  };
+  auto line_blend = line;
+  line_blend.name = "line_first"; // Step names must be unique in a sequence.
+  line_blend.blend_with_next = true;
+  EXPECT_EQ(check({pose, line}), "");
+  EXPECT_EQ(check({pose, line_blend, line}), "");
+  // Pose without endpoints_only, or with a TCP corridor.
+  auto plain = pose;
+  plain.endpoints_only = false;
+  EXPECT_TRUE(blocked({plain, line}));
+  auto boxed = pose;
+  boxed.tcp_path_margin = 0.05;
+  EXPECT_TRUE(blocked({boxed, line}));
+  // Pose into a planned (non-line) dual_joint, anywhere in the bundle.
+  auto planned = line;
+  planned.joint_line = false;
+  EXPECT_TRUE(blocked({pose, planned}));
+  EXPECT_TRUE(blocked({pose, line_blend, planned}));
+  // Pose into pose.
+  auto second = pose;
+  second.name = "rise_again";
+  second.blend_with_next = false;
+  EXPECT_TRUE(blocked({pose, second}));
+  // Pose in the middle of a bundle.
+  EXPECT_TRUE(blocked({line_blend, pose, line}));
+  // Pose blending past the end, or with smoothing off.
+  EXPECT_TRUE(blocked({pose}));
+  config.smooth_motion = false;
+  EXPECT_TRUE(blocked({pose, line}));
+  // An unblended pose before an unblended line stays valid.
+  auto alone = pose;
+  alone.blend_with_next = false;
+  EXPECT_EQ(check({alone, line}), "");
+}
+
 class RosFixture : public ContextFixture {
 protected:
   using Move = moveit_msgs::action::MoveGroup;

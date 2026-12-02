@@ -55,6 +55,11 @@ handover_demo:
                               # Actual lift is max(this, end raise ~0.083); 0.06 -> 0.10 on 2026-12-01.
       sweep_clearance: 0.03   # Lip 3 cm above the wall top (~7 cm above the floor); 0.115 felt
                               # too high. pour_lower brings the tilted lip down to it.
+      sweep_continuous_return: true # Tilted rise + one joint line home; on failure lift_mid/lift/return.
+      sweep_rise: 0.11        # Continuous return: rise height (2026-12-02: 0.10/0.05 came 6 mm nearer the basket mid-return).
+      sweep_rise_untilt: 0.4  # Continuous return: share of the untilt done during the rise.
+      sweep_rise_inward: 0.06 # Continuous return: horizontal move toward the start target.
+      sweep_rise_line_tolerance: 0.005 # Continuous return: rise TCP line tolerance.
     motion_sequences:
       # From ai_worker origin/feature-demo:
       # ffw_bringup/config/ffw_sg2_rev1_follower/ffw_sg2_follower_custom_positions.yaml

@@ -35,6 +35,29 @@ Each angle ends with one line `sweep end_angle=N result=OK|CHAIN_FAILED|LIFT_FAI
 end angle plans through the return. The tool uses production smoothing and validation on the tilt-to-sweep chain.
 Each lift is planned from the previous step's planned joint state. Production plans each lift from live joint feedback.
 
+### Continuous return grid
+
+After each end angle whose chain passed, the tool also checks the continuous return. It starts from the chain end state
+and tries every pair of rise height `h` from `rise_heights` (default `[0.04, 0.06, 0.08]`) and inward move `d` from
+`rise_inwards` (default `[0.0, 0.03, 0.06]`). Inward is the horizontal direction from the end lip target back toward the
+start target. Each pair also runs every untilt share `u` from `rise_untilts` (default `[0.5]`, `pour.sweep_rise_untilt`).
+`plan_pour_sweep` gives `rises[i]`, the end TCP raised by `h` and moved inward by `d`, with the tilt slerped `u` of the
+way to upright (`u = 0.5` is the `pour_lift_mid` orientation). The tool builds the executor's mixed path from two steps:
+
+1. `pour_rise`: a PTP pose step at `speeds.pour.tilt_lift_lin` that keeps only its endpoints and leaves along its
+   line. The TCP must stay within `sweep_rise_line_tolerance` of the straight rise.
+2. `pour_return_line`: a coordinated two-point joint line from the rise end to the transfer-hold right-arm joints,
+   with the left arm unchanged and no planner, at `speeds.pour.return`.
+
+The tool smooths and validates the path the same way production does. It prints one line per pair:
+`continuous end_angle=N rise=H inward=D untilt=U result=OK|PLAN_FAILED|REJECTED duration=<s> min_distance=<m>
+first_hit=<t>s(rise|line,dz=<m>)|none rise_end=<s> lowest_dz=<m>@<s> reason="..."`. `first_hit` is the first
+sampled point in collision under the scene allowances, in which segment, and the TCP height change from the start
+there; `lowest_dz` is the lowest TCP point relative to the start.
+`min_distance` is the smallest signed distance between the robot, including the attached cup, and the `basket_*`
+objects over the sampled path. Scene allowances are ignored for this number. The grid never changes the exit code.
+Override the grid with `--ros-args -p rise_heights:="[0.06]" -p rise_inwards:="[0.03]" -p rise_untilts:="[0.5]"`.
+
 ## Basket evidence
 
 The tool plans from the retained `/demo/basket_pose` observation, as `/pour_cup` does; it must be a valid pose in the live planning frame. It prints the basket, `pour.shift`, the lip target, and whether the lip target was clamped inside the rim. The scene must already hold the `basket_*` collision objects for that observation; the tool does not move them. Confirm the observer's scene update succeeded before checking.

@@ -52,7 +52,8 @@ private:
     std::vector<std::vector<Step>> chains;
     std::vector<std::string> kinds;        // Per chain: which tilt it uses, for retry notes.
     // Per chain: hold, PTP then LIN lift, return; two LIN steps if the PTP is rejected before motion.
-    std::vector<MotionSequence> afters, safe_afters;
+    // Continuous return: afters = hold, pour_rise + pour_return_line; lifts = the PTP lift (no hold).
+    std::vector<MotionSequence> afters, lifts, safe_afters;
     geometry_msgs::msg::PoseStamped basket; // Basket value the targets were built from.
     std::string targets;                    // Sweep lip targets for the start log.
   };
@@ -60,7 +61,11 @@ private:
   void reset() override;
   std::optional<Parts> build(const std::string & arm, std::string & reason) const;
   bool build_sweep(const std::string & arm, const geometry_msgs::msg::Pose & tcp,
-      const Step & back, Parts & parts, std::string & reason) const;
+      const Step & back, const std::vector<double> & other_joints, Parts & parts,
+      std::string & reason) const;
+  bool read_joints(const std::string & side, std::vector<double> & joints,
+      std::string & reason) const;
+  void start_after();
   bool run(const MotionSequence & part);
   bool run_round_trip();
   bool run_chain(const std::vector<Step> & steps);
@@ -75,7 +80,7 @@ private:
   const PourConfig & pour_;
   SequenceMotion sequence_;
   Parts parts_;
-  enum class Stage { Idle, Before, Tilt, Chain, After, Rescue } stage_{Stage::Idle};
+  enum class Stage { Idle, Before, Tilt, Chain, After, Lift, Rescue } stage_{Stage::Idle};
   size_t tilt_{0};
   std::vector<double> guard_joints_; // Arm joints before the motion arm_unmoved() guards.
   std::string retries_;

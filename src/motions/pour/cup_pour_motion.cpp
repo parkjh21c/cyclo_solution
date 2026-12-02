@@ -51,6 +51,32 @@ const Step * hold_insert(const Config & robot) {
   return nullptr;
 }
 
+std::string other_arm(const std::string & arm) {
+  return arm == "right" ? "left" : "right";
+}
+
+std::vector<double> & other_target(Step & step, const std::string & arm) {
+  return arm == "right" ? step.left_target : step.right_target;
+}
+
+// One joint line home for both arms; the other arm's target is where it stands.
+Step return_line(const std::string & arm, const Step & back, const std::vector<double> & other) {
+  Step s;
+  s.name = "pour_return_line";
+  s.type = "dual_joint";
+  s.arm = arm;
+  s.joint_line = true;
+  s.joint_line_replan = false;
+  (arm == "right" ? s.right_target : s.left_target) = back.target;
+  other_target(s, arm) = other;
+  s.velocity_scale = back.velocity_scale;
+  s.acceleration_scale = back.acceleration_scale;
+  s.tolerance = back.tolerance;
+  s.planning_tolerance = back.planning_tolerance;
+  s.timeout = 60;
+  return s;
+}
+
 MotionSequence part(const std::string & arm, std::vector<Step> steps) {
   MotionSequence sequence;
   sequence.direction = "cup_pour_" + arm;
@@ -98,15 +124,11 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
       return std::nullopt;
     }
   }
-  std::vector<double> start_joints;
-  const auto snapshot = context_.snapshot();
-  for (const auto & name : robot_.arms.at(arm).joints) {
-    const auto joint = snapshot.joints.find(name);
-    if (joint == snapshot.joints.end()) {
-      reason = "Missing joint feedback: " + name;
-      return std::nullopt;
-    }
-    start_joints.push_back(joint->second.position);
+  std::vector<double> start_joints, other_joints;
+  if (!read_joints(arm, start_joints, reason)) return std::nullopt;
+  if (pour_.sweep_enabled && pour_.sweep_continuous_return &&
+      !read_joints(other_arm(arm), other_joints, reason)) {
+    return std::nullopt;
   }
   Step back;
   back.name = "pour_return";
@@ -121,7 +143,7 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   Parts parts;
   parts.basket = *basket;
   if (pour_.sweep_enabled) {
-    if (!build_sweep(arm, tcp->pose, back, parts, reason)) return std::nullopt;
+    if (!build_sweep(arm, tcp->pose, back, other_joints, parts, reason)) return std::nullopt;
     return parts;
   }
   const auto plan = plan_pour(tcp->pose, basket->pose, config_.cup_height, pour_, reason);
@@ -171,8 +193,29 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   return parts;
 }
 
+bool CupPourMotion::read_joints(
+    const std::string & side, std::vector<double> & joints, std::string & reason) const {
+  joints.clear();
+  const auto arm = robot_.arms.find(side);
+  if (arm == robot_.arms.end()) {
+    reason = "Unknown arm: " + side;
+    return false;
+  }
+  const auto snapshot = context_.snapshot();
+  for (const auto & name : arm->second.joints) {
+    const auto joint = snapshot.joints.find(name);
+    if (joint == snapshot.joints.end()) {
+      reason = "Missing joint feedback: " + name;
+      return false;
+    }
+    joints.push_back(joint->second.position);
+  }
+  return true;
+}
+
 bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::msg::Pose & tcp,
-    const Step & back, Parts & parts, std::string & reason) const {
+    const Step & back, const std::vector<double> & other_joints, Parts & parts,
+    std::string & reason) const {
   const auto plan = plan_pour_sweep(tcp, parts.basket.pose, config_.cup_height, pour_, reason);
   if (!plan) return false;
   const auto & frame = robot_.planning_frame;
@@ -205,7 +248,20 @@ bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::ms
     // Finish with a straight TCP rise while bringing the cup upright.
     const auto lift = lin("pour_lift", arm, frame, plan->lifts[i], pour_.tilt_speed,
         pour_.tilt_acceleration);
-    const auto after = part(arm, {hold, turning("pour_lift_mid", plan->lift_mids[i]), lift, back});
+    const auto ptp_lift = turning("pour_lift_mid", plan->lift_mids[i]);
+    auto after = part(arm, {hold, ptp_lift, lift, back});
+    MotionSequence lifts;
+    if (pour_.sweep_continuous_return) {
+      // Tilted rise up and inward, blended into one joint line home (executor mixed path).
+      auto rise = lin("pour_rise", arm, frame, plan->rises.at(i), pour_.tilt_speed,
+          pour_.tilt_acceleration, "pose");
+      rise.endpoints_only = true;
+      rise.exit_along_line = true;
+      rise.tcp_line_tolerance = pour_.sweep_rise_line_tolerance;
+      rise.blend_with_next = true;
+      after = part(arm, {hold, rise, return_line(arm, back, other_joints)});
+      lifts = part(arm, {ptp_lift, lift, back});
+    }
     const auto safe_after = part(arm,
         {lin("pour_lift_mid", arm, frame, plan->lift_mids[i], pour_.tilt_speed,
              pour_.tilt_acceleration),
@@ -218,6 +274,7 @@ bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::ms
       parts.chains.push_back(std::move(chain));
       parts.kinds.push_back(kind);
       parts.afters.push_back(after);
+      if (!lifts.steps.empty()) parts.lifts.push_back(lifts);
       parts.safe_afters.push_back(safe_after);
     }
   }
@@ -227,6 +284,10 @@ bool CupPourMotion::build_sweep(const std::string & arm, const geometry_msgs::ms
     for (const auto & sequence : {part(arm, parts.chains[i]), parts.afters[i],
              parts.safe_afters[i]}) {
       reason = validate_motion_sequence(sequence, robot_);
+      if (!reason.empty()) return false;
+    }
+    if (!parts.lifts.empty()) {
+      reason = validate_motion_sequence(parts.lifts[i], robot_);
       if (!reason.empty()) return false;
     }
   }
@@ -379,8 +440,22 @@ void CupPourMotion::tick_chain() {
     return;
   }
   remember_joints(); // The lift fallback needs the arm still at the sweep end.
+  start_after();
+}
+
+void CupPourMotion::start_after() {
   stage_ = Stage::After;
-  run(parts_.afters[tilt_]);
+  auto after = parts_.afters[tilt_];
+  if (!parts_.lifts.empty()) {
+    // The other arm may have moved since build(): its line target is where it stands now.
+    std::string reason;
+    auto & line = after.steps.back();
+    if (!read_joints(other_arm(arm_), other_target(line, arm_), reason)) {
+      fail("NOT_READY", retries_ + reason + "; the cup may still be tilted over the basket");
+      return;
+    }
+  }
+  run(after);
 }
 
 // Before any motion: the LIN tilt, then smaller end angles.
@@ -401,10 +476,12 @@ void CupPourMotion::chain_failed(const ExecutionResult & outcome) {
 }
 
 void CupPourMotion::finish_sweep() {
+  const char * how = stage_ == Stage::Rescue ? "LIN lift"
+      : stage_ == Stage::After && !parts_.lifts.empty() ? "continuous" : "PTP lift";
   std::ostringstream detail;
   detail << arm_ << " hand poured sweeping " << pour_.sweep_start_angle_deg << " -> "
          << parts_.angles[tilt_] << " deg (" << parts_.kinds[tilt_]
-         << ") and returned holding the cup; not sensor-verified";
+         << ") and returned holding the cup (return: " << how << "); not sensor-verified";
   if (!retries_.empty()) detail << "; " << retries_;
   at_observation_pose_ = true;
   result_.state = "SUCCEEDED";
@@ -546,11 +623,22 @@ void CupPourMotion::tick_pour() {
   }
   if (outcome.state != "SUCCEEDED") {
     std::string reason;
-    const bool at_lift_start = stage_ == Stage::After && !parts_.afters.empty() &&
-        outcome.last_completed_step == parts_.hold.name;
-    // Retry the first lift with LIN only while still at the sweep end.
-    if (at_lift_start && outcome.state == "FAILED" &&
-        result_.state != "CANCELLING" && context_.ready(reason) && arm_unmoved()) {
+    // Still at the sweep end: right after the hold (After) or before the PTP lift's first step.
+    const bool at_lift_start = !parts_.afters.empty() &&
+        ((stage_ == Stage::After && outcome.last_completed_step == parts_.hold.name) ||
+            (stage_ == Stage::Lift && outcome.last_completed_step.empty()));
+    const bool unmoved = at_lift_start && outcome.state == "FAILED" &&
+        result_.state != "CANCELLING" && context_.ready(reason) && arm_unmoved();
+    // Continuous return rejected before motion: the PTP lift, without a second hold.
+    if (unmoved && stage_ == Stage::After && !parts_.lifts.empty()) {
+      retries_ += "continuous return (pour_rise + pour_return_line) failed before moving (" +
+          outcome.detail + "); ";
+      stage_ = Stage::Lift;
+      run(parts_.lifts[tilt_]);
+      return;
+    }
+    // PTP lift rejected before motion: the LIN lift.
+    if (unmoved) {
       retries_ += "pour_lift_mid (PTP) failed before moving (" + outcome.detail + "); ";
       stage_ = Stage::Rescue;
       run(parts_.safe_afters[tilt_]);

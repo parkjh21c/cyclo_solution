@@ -128,6 +128,15 @@ sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 
 체인 경로는 스무딩 후 실행 전에 충돌 검사됩니다. 로봇 실행(2026-12-01, 바구니 (0.402, −0.221) yaw 89.6°): 재시도 없이 성공,
 합계 21.0 s(pour_above 2.8, 기울이기~sweep 9.9, hold 1.0, lift 1.9 + 2.6, 복귀 2.7).
 
+**연속 복귀** (`pour.sweep_continuous_return: true`, 2026-12-02): hold 뒤 `pour_rise` + `pour_return_line`을 멈춤 없는
+한 경로(실행기 mixed path)로 보냅니다. `pour_rise`는 끝 TCP에서 `sweep_rise`(0.11 m) 위, 바구니 안쪽(끝→시작)으로
+`sweep_rise_inward`(0.06 m), 기울기를 `sweep_rise_untilt`(0.4)만큼 세운 자세로 가는 Pilz PTP 끝점 관절 직선
+(`endpoints_only`, TCP 직선 허용 `sweep_rise_line_tolerance` 5 mm)이고, `pour_return_line`은 붓기 전 오른팔 관절로 가는
+`dual_joint` 관절 직선입니다(왼팔 목표는 시작 직전 현재값, 왼팔은 움직이지 않음). 움직이기 전 실패하면
+hold 없이 [`pour_lift_mid`(PTP) + `pour_lift` + `pour_return`], 그것도 움직이기 전 실패하면 LIN `pour_lift_mid` + `pour_lift` +
+`pour_return`입니다. 움직인 뒤 실패는 재시도 없이 실패(컵이 기울어진 채일 수 있음). 결과 detail의 `return:`에 쓴 복귀
+(continuous / PTP lift / LIN lift)를 남깁니다. 값은 `check_pour_plans` 격자로 골랐습니다(`docs/check_pour_plans.md`).
+
 - 계산: 넘김 자세에서 컵 축은 TCP 4 cm 뒤, 컵 바닥은 TCP 12 cm 아래입니다. 130°에서 컵 입구가 바구니 중심에서
   오른쪽 5 cm(`shift: -0.05`), 벽 위 9 cm(`clearance: 0.09`)에 오도록 TCP를 정합니다. 바구니 (0.412, −0.247)에서
   생성 도구의 결과와 0.5 mm 안에서 같습니다(`PourGeometry` 테스트, 5 cm 높이로 비교).
