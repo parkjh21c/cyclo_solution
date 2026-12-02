@@ -1,6 +1,6 @@
 handover_demo:
   ros__parameters:
-    pour_fixed: {enabled: false, speed_scale: 1.0, basket_tolerance: 0.03} # Optional menu 8 replay; basket tolerance is XY metres.
+    pour_fixed: {enabled: true, speed_scale: 1.0, basket_tolerance: 0.03} # Optional menu 8 replay; basket tolerance is XY metres.
     demo:
       max_retries: 2       # Additional attempts for fresh perception / pre-motion pick planning.
       retry_delay: 1.0     # Seconds before re-acquiring observations.
