@@ -34,7 +34,7 @@ handover_demo:
           giver_home_via: {velocity: 0.49, acceleration: 0.49}
           giver_home: {velocity: 0.49, acceleration: 0.49}
         handover_left_retreat:
-          left_retreat: {velocity: 0.56, acceleration: 0.56}
+          left_retreat: {velocity: 0.28, acceleration: 0.28} # 3/d/l; 0.56 x override 1.8 ran at full acceleration and shook the base (2026-12-03)
         left_return:
           left_home_via: {velocity: 0.35, acceleration: 0.35} # 5/d/l left_home_via.
           left_home: {velocity: 0.35, acceleration: 0.35} # 5/d/l left_home.

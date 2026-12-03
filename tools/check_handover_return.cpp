@@ -698,6 +698,7 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
     std::string label;
     planning_scene::PlanningScenePtr scene;
     JointRows rows;
+    Values goal;
     bool nominal{false};
   };
   std::vector<Approach> approaches;
@@ -783,6 +784,7 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
         goal.push_back(joints.position[found - joints.name.begin()]);
       }
       item.rows = straight_rows(retreat.left_target, goal, config.side_pair_step);
+      item.goal = goal;
       approaches.push_back(std::move(item));
     }
   }
@@ -824,6 +826,88 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
     std::cout << "  approaches clear " << clear << '/' << approaches.size() << " (of "
               << options.cup_dx.size() * options.cup_dy.size() << " cup shifts)\n";
   }
+  // Menu 3 -> 4 left arm without a stop: retreat + approach as one path, or the approach alone.
+  std::cout << "\nLEFT 3 -> 4 (right path = straight exit, new via)\n";
+  {
+    auto out = retreat_step("right", retreat.right_target);
+    out.endpoints_only = out.exit_along_line = true;
+    path = SmoothPath();
+    failure = build(config, *scene, start,
+        lines(right.joints, open.right_target, {retreat.right_target, new_via.target, home.target}),
+        {out, new_via, home}, path);
+    if (!failure.empty()) {
+      std::cout << "  right path FAIL " << failure << '\n';
+    } else {
+      const auto right_rows =
+          demo_1f::sample_joint_path(path.trajectory.joint_trajectory, config.side_pair_step);
+      const auto tcp_at = [&](const Values & q) {
+        auto state = start;
+        set(state, left.joints, q);
+        state.update();
+        return Eigen::Vector3d(scene->getFrameTransform(config.planning_frame).inverse() *
+                               state.getGlobalLinkTransform(left.tcp).translation());
+      };
+      const Eigen::Vector3d origin = tcp_at(open.left_target);
+      const Eigen::Vector3d away = (tcp_at(retreat.left_target) - origin).normalized();
+      const std::vector<std::string> kinds{"retreat + approach", "approach alone"};
+      for (const auto & kind : kinds) {
+        const bool joined = kind == kinds.front();
+        size_t built = 0, clear = 0;
+        double shortest = 1e9, longest = 0;
+        std::string first_failure;
+        for (const auto & item : approaches) {
+          auto travel = home;
+          travel.name = "approach";
+          travel.arm = "left";
+          travel.target = item.goal;
+          travel.velocity_scale = approach.travel_scale;
+          travel.acceleration_scale = approach.travel_acceleration;
+          auto first = retreat_step("left", retreat.left_target);
+          first.endpoints_only = first.exit_along_line = true;
+          std::vector<Step> steps{travel};
+          std::vector<Values> targets{item.goal};
+          if (joined) {
+            steps.insert(steps.begin(), first);
+            targets.insert(targets.begin(), retreat.left_target);
+          }
+          SmoothPath left_path;
+          const auto why = build(config, *item.scene, start, lines(left.joints, open.left_target, targets),
+              steps, left_path);
+          if (!why.empty()) {
+            if (first_failure.empty()) first_failure = item.label + ": " + why;
+            continue;
+          }
+          ++built;
+          shortest = std::min(shortest, duration_of(left_path));
+          longest = std::max(longest, duration_of(left_path));
+          const auto rows =
+              demo_1f::sample_joint_path(left_path.trajectory.joint_trajectory, config.side_pair_step);
+          clear += pairs(config, *item.scene, start, item.label, rows, right_rows, true) ? 1 : 0;
+          if (!item.nominal) continue;
+          double off = 0;
+          std::ostringstream profile;
+          profile << std::fixed << std::setprecision(1);
+          size_t mark = 0;
+          const Values marks{0.005, 0.01, 0.02, 0.03, 0.04};
+          for (const auto & point : left_path.trajectory.joint_trajectory.points) {
+            const Eigen::Vector3d moved = tcp_at(point.positions) - origin;
+            const double along = moved.dot(away);
+            off = (moved - along * away).norm();
+            while (mark < marks.size() && moved.norm() >= marks[mark]) {
+              profile << ' ' << marks[mark] * 1000 << "mm:along " << along * 1000 << " off " << off * 1000;
+              ++mark;
+            }
+          }
+          std::cout << "  " << kind << " nominal " << duration_of(left_path) << " s;" << profile.str() << '\n';
+          arm_distance(config, *item.scene, start, rows, right_rows);
+        }
+        std::cout << "  " << kind << ": path ok " << built << '/' << approaches.size() << ", pairs clear " << clear
+                  << ", duration " << (built ? shortest : 0) << '-' << longest << " s"
+                  << (first_failure.empty() ? "" : "; first failure " + first_failure) << '\n';
+      }
+    }
+  }
+
   // Menu 0 right return, as the reference shape (start = cup_ready).
   std::cout << "\nMENU 0 reference (cup_ready -> home): ";
   const Step cup_ready = find_step(config, "cup_left_to_right", "cup_ready");
