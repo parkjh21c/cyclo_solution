@@ -2,6 +2,7 @@
 #include "demo_1f/motions/common/cup_scene.hpp"
 #include "demo_1f/runtime/config.hpp"
 #include "demo_1f/runtime/execution/trajectory_smoother.hpp"
+#include <geometric_shapes/shapes.h>
 #include <moveit/planning_scene/planning_scene.hpp>
 #include <moveit/robot_state/conversions.hpp>
 #include <moveit_msgs/srv/get_planning_scene.hpp>
@@ -37,6 +38,8 @@ struct Options {
   Values fractions{1.0, 0.75, 0.5, 0.0}; // Part of the retreat kept as a knot; 0 = straight to the via.
   Values cup_dx{-0.05, -0.025, 0.0, 0.025}, cup_dy{-0.025, 0.0, 0.025};
   Values cup_grip{0.2, 0.3, 0.4, 0.5, 0.8}; // Left gripper while it holds the cup (menu 9 -> 0).
+  bool live_cup{false}; // Menu 9 -> 0 only, with the cup attached to the left hand.
+  Values cup_exit{80, 90, 100, 110, 120, 130, 140, 160, 200}; // mm straight out before turning home.
   Values left_carry; // Left joints at the PLACE_CARRY target (menu 9 -> 0 pair check).
   Values cup; // Cup BODY (cup middle) instead of the scene cup.
 };
@@ -54,12 +57,17 @@ Options parse(const std::vector<std::string> & args) {
   Options options;
   for (size_t i = 1; i < args.size(); ++i) {
     const auto name = args[i];
+    if (name == "--live-cup") {
+      options.live_cup = true;
+      continue;
+    }
     if (i + 1 >= args.size()) throw std::invalid_argument("Missing value for " + name);
     const auto value = args[++i];
     if (name == "--config-node") options.config_node = value;
     else if (name == "--fractions") options.fractions = numbers(value);
     else if (name == "--cup-dx") options.cup_dx = numbers(value);
     else if (name == "--cup-dy") options.cup_dy = numbers(value);
+    else if (name == "--cup-exit") options.cup_exit = numbers(value);
     else if (name == "--left-carry") options.left_carry = numbers(value);
     else if (name == "--cup-grip") options.cup_grip = numbers(value);
     else if (name == "--cup") options.cup = numbers(value);
@@ -418,6 +426,136 @@ void first_collision(const Scene & scene, const State & start, const std::string
   if (first >= 0) std::cout << "    colliding from " << first << " s to " << last << " s:" << where << '\n';
 }
 
+// Smallest distance from the right arm's links to the cup held by the left hand.
+double cup_gap(const Config & config, const Scene & scene, const State & state, std::string & where) {
+  const auto model = scene.getRobotModel();
+  collision_detection::AllowedCollisionMatrix only(model->getLinkModelNames(), true);
+  only.setEntry("demo_place_cup", model->getLinkModelNames(), true);
+  const auto & joint = config.arms.at("right").joints.front();
+  for (const auto * link : model->getJointModel(joint)->getDescendantLinkModels()) {
+    only.setEntry("demo_place_cup", link->getName(), false);
+  }
+  collision_detection::DistanceRequest request;
+  request.group_name = config.coordinated_group;
+  request.enableGroup(model);
+  request.acm = &only;
+  request.enable_signed_distance = true;
+  request.type = collision_detection::DistanceRequestType::GLOBAL;
+  collision_detection::DistanceResult result;
+  scene.getCollisionEnv()->distanceSelf(request, result, state);
+  where = result.minimum_distance.link_names[0] + " / " + result.minimum_distance.link_names[1];
+  return result.minimum_distance.distance;
+}
+
+// Menu 9 -> 0 with the live cup in the left hand: how far straight out before turning home.
+int cup_exit_check(const Config & config, const Scene & scene, const Options & options) {
+  const auto & right = config.arms.at("right");
+  const auto & left = config.arms.at("left");
+  auto start = scene.getCurrentState();
+  start.zeroVelocities();
+  start.zeroAccelerations();
+  start.update();
+  const auto * cup = start.getAttachedBody("demo_place_cup");
+  if (!cup || cup->getAttachedLinkName() != left.tcp) {
+    throw std::runtime_error("demo_place_cup must be attached to the left hand (run menu 9 first)");
+  }
+  const Step insert = find_step(config, "cup_left_to_right_continuous", "cup_insert_joint");
+  const Step cup_ready = find_step(config, "cup_left_to_right", "cup_ready");
+  const Step home = find_step(config, "cup_right_return", "giver_home");
+  Values left_now;
+  for (const auto & name : left.joints) left_now.push_back(start.getVariablePosition(name));
+  std::cout << "\nCUP EXIT (live cup on the left hand)\n  left gripper "
+            << start.getVariablePosition(left.gripper_joint) << ", right gripper "
+            << start.getVariablePosition(right.gripper_joint) << ", left joints";
+  for (const double q : left_now) std::cout << ' ' << q;
+  const auto frame = scene.getFrameTransform(config.planning_frame).inverse();
+  const auto cup_pose = frame * cup->getGlobalCollisionBodyTransforms().front();
+  std::cout << "\n  cup centre " << cup_pose.translation().transpose() << '\n';
+  for (const auto & shape : cup->getShapes()) {
+    if (const auto * c = dynamic_cast<const shapes::Cylinder *>(shape.get())) {
+      std::cout << "  cup model radius " << c->radius * 1000 << " mm, height " << c->length * 1000 << " mm\n";
+    }
+  }
+  const auto tcp = [&](const Values & q) {
+    auto state = start;
+    set(state, right.joints, q);
+    state.update();
+    return Eigen::Isometry3d(frame * state.getGlobalLinkTransform(right.tcp));
+  };
+  set(start, right.joints, insert.right_target);
+  start.update();
+  const auto from = tcp(insert.right_target);
+  const Eigen::Vector3d out_line = tcp(cup_ready.right_target).translation() - from.translation();
+  const Eigen::Vector3d direction = out_line.normalized();
+  const Eigen::Quaterniond turn(from.linear());
+  Values seed = cup_ready.right_target;
+  for (const double mm : options.cup_exit) {
+    std::cout << "  exit " << mm << " mm: ";
+    Values knot;
+    try {
+      const Eigen::Vector3d at = from.translation() + direction * mm / 1000;
+      knot = mm == 80 ? cup_ready.right_target
+                      : place_tcp(config, scene, start, "right", seed,
+                            {at.x(), at.y(), at.z(), turn.x(), turn.y(), turn.z(), turn.w()});
+    } catch (const std::exception & error) {
+      std::cout << error.what() << '\n';
+      continue;
+    }
+    seed = knot;
+    Step out = home;
+    out.name = "cup_exit";
+    out.target = knot;
+    out.velocity_scale = insert.velocity_scale;
+    out.acceleration_scale = insert.acceleration_scale;
+    out.endpoints_only = out.exit_along_line = true;
+    out.strict_objects.clear();
+    Step back = home;
+    back.strict_objects = {"demo_place_cup"};
+    SmoothPath path;
+    const auto failure = build(config, scene, start,
+        lines(right.joints, insert.right_target, {knot, home.target}), {out, back}, path);
+    std::cout << (failure.empty() ? "OK" : "FAIL " + failure) << '\n';
+    if (path.segment_end_times.empty()) continue;
+    std::cout << "    knot";
+    for (const double q : knot) std::cout << ' ' << std::setprecision(6) << q << std::setprecision(3);
+    const double gate = path.segment_end_times.front();
+    double off = 0, exit_gap = 1e9, home_gap = 1e9, home_at = 0, knot_gap = 0;
+    std::string exit_where, home_where, where;
+    double last = -1;
+    auto state = start;
+    for (const auto & point : path.trajectory.joint_trajectory.points) {
+      const double t = time_of(point);
+      set(state, right.joints, point.positions);
+      state.update();
+      if (t <= gate + 1e-6) {
+        const Eigen::Vector3d moved =
+            Eigen::Vector3d((frame * state.getGlobalLinkTransform(right.tcp)).translation()) - from.translation();
+        off = std::max(off, (moved - moved.dot(direction) * direction).norm());
+      }
+      if (last >= 0 && t - last < 0.02) continue;
+      last = t;
+      const double gap = cup_gap(config, scene, state, where);
+      if (t <= gate + 1e-6) {
+        if (gap < exit_gap) exit_gap = gap, exit_where = where;
+        knot_gap = gap;
+      } else if (gap < home_gap) {
+        home_gap = gap, home_at = t, home_where = where;
+      }
+    }
+    std::cout << "\n    knot at " << gate << " s, off the TCP line " << off * 1000
+              << " mm; cup gap: straight part min " << exit_gap * 1000 << " mm (" << exit_where
+              << "), at the knot " << knot_gap * 1000 << " mm, home part min " << home_gap * 1000
+              << " mm at " << home_at << " s (" << home_where << ")\n    ";
+    print_shape(shape_of(config, scene, start, path));
+    std::cout << '\n';
+    if (!failure.empty() || options.left_carry.empty()) continue;
+    pairs(config, scene, start, "PLACE_CARRY beside the whole right path",
+        straight_rows(left_now, options.left_carry, config.side_pair_step),
+        demo_1f::sample_joint_path(path.trajectory.joint_trajectory, config.side_pair_step));
+  }
+  return 0;
+}
+
 int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
   // Live configuration and model, as compare_return_paths.
   auto parameters = std::make_shared<rclcpp::SyncParametersClient>(node, options.config_node);
@@ -472,6 +610,7 @@ int run(const rclcpp::Node::SharedPtr & node, const Options & options) {
     throw std::runtime_error("A complete planning scene is required");
   }
   if (!scene->knowsFrameTransform(config.planning_frame)) throw std::runtime_error("Unknown planning frame");
+  if (options.live_cup) return cup_exit_check(config, *scene, options);
   if (!message.robot_state.attached_collision_objects.empty()) {
     throw std::runtime_error("An object is attached; empty the hands first");
   }

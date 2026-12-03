@@ -277,6 +277,47 @@ std::string handover_return_error(const Config & config, bool independent_return
   return error.empty() ? check("handover_left_retreat", "left") : error;
 }
 
+std::string cup_back_return_error(const Config & config, bool independent_return) {
+  const auto & name = config.cup_back_return_sequence;
+  if (name.empty()) return {};
+  if (name != "cup_back_right_return") return "expected cup_back_right_return";
+  if (!config.smooth_motion || !independent_return) {
+    return "requires smooth_motion and demo.independent_return";
+  }
+  const auto release = config.motion_sequences.find("cup_right_to_left_release");
+  if (release == config.motion_sequences.end() || !release->second.validation_error.empty() ||
+      !validate_motion_sequence(release->second, config).empty()) {
+    return "cup_right_to_left_release is missing or invalid";
+  }
+  const auto & release_steps = release->second.steps;
+  if (release_steps.size() < 2 || release_steps[0].name != "giver_release" ||
+      release_steps[0].type != "gripper" || release_steps[0].arm != "right" ||
+      release_steps[0].gripper_wait_only || release_steps[1].name != "cup_retreat" ||
+      release_steps[1].type != "linear" || release_steps[1].arm != "right" ||
+      std::any_of(release_steps.begin() + 2, release_steps.end(), [](const Step & step) {
+        return step.name != "giver_via" && step.name != "giver_home";
+      })) {
+    return "cup_right_to_left_release must start with right giver_release then right cup_retreat";
+  }
+  const auto it = config.motion_sequences.find(name);
+  if (it == config.motion_sequences.end()) return name + " is not loaded";
+  const auto & sequence = it->second;
+  auto error = sequence.validation_error;
+  if (error.empty()) error = validate_motion_sequence(sequence, config);
+  if (error.empty()) error = handover_line_error(sequence);
+  if (!error.empty()) return name + ": " + error;
+  const auto & steps = sequence.steps;
+  if (steps.size() != 2 || steps[0].name != "cup_exit" || steps[1].name != "giver_home" ||
+      !steps[0].exit_along_line || !steps[0].endpoints_only ||
+      !std::all_of(steps.begin(), steps.end(), [](const Step & step) {
+        return step.type == "joint" && step.arm == "right";
+      })) {
+    return name + " requires right joint cup_exit (exit_along_line) then right joint giver_home";
+  }
+  if (!steps[0].strict_objects.empty()) return name + " allows strict_objects on giver_home only";
+  return {};
+}
+
 Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   Config c;
   rcl_interfaces::msg::ParameterDescriptor descriptor;
@@ -359,6 +400,7 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   c.tf_spin_thread = node.declare_parameter<bool>("tf_spin_thread", c.tf_spin_thread, descriptor);
   c.smooth_motion = node.declare_parameter<bool>("smooth_motion", c.smooth_motion, descriptor);
   c.handover_return_sequence = text("handover_return_sequence", c.handover_return_sequence);
+  c.cup_back_return_sequence = text("cup_back_return_sequence", c.cup_back_return_sequence);
   c.path_simplification_tolerance =
       number("path_simplification_tolerance", c.path_simplification_tolerance);
   c.trajectory_sample_period = number("trajectory_sample_period", c.trajectory_sample_period);
@@ -424,7 +466,8 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
            "cup_left_to_right_continuous",
            "cup_right_to_left", "cup_right_to_left_grasp",
            "cup_right_to_left_release", "right_return", "cup_right_return", "left_return",
-           "place_left_return", "handover_right_return", "handover_left_retreat"}) {
+           "place_left_return", "handover_right_return", "handover_left_retreat",
+           "cup_back_right_return"}) {
     MotionSequence sequence;
     sequence.direction = direction;
     const bool from_left = direction.find("left_to_right") != std::string::npos;
@@ -479,10 +522,13 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
       step.joint_line_replan =
           node.declare_parameter<bool>(q + "joint_line_replan", false, descriptor);
       step.exit_along_line = node.declare_parameter<bool>(q + "exit_along_line", false, descriptor);
-      if (step.exit_along_line && direction != "handover_right_return") {
-        throw std::invalid_argument(q + "exit_along_line is only supported in handover_right_return");
+      if (step.exit_along_line && direction != "handover_right_return" &&
+          direction != "cup_back_right_return") {
+        throw std::invalid_argument(q + "exit_along_line requires a supported side return sequence");
       }
       step.endpoints_only = step.exit_along_line;
+      step.strict_objects = node.declare_parameter<std::vector<std::string>>(
+          q + "strict_objects", std::vector<std::string>{}, descriptor);
       sequence.steps.push_back(step);
     }
     sequence.validation_error = validate_motion_sequence(sequence, c);

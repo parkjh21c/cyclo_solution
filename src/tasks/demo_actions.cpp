@@ -262,7 +262,7 @@ void TaskManager::start_demo_stage() {
   const auto arm = stage == cup_stages.end() ? std::string() : stage->second.second;
   if (demo_independent_return_ &&
       (demo_stage_ == "HANDOVER_CUP_BACK" || demo_stage_ == "PLACE_CUP") &&
-      !b2_return_ready(reason)) {
+      !b2_return_ready(reason, demo_stage_ == "HANDOVER_CUP_BACK" ? active_cup_motion_ : nullptr)) {
     finish_demo(false, "NOT_READY", reason, false);
     return;
   }
@@ -280,7 +280,7 @@ void TaskManager::start_demo_stage() {
     active_cup_motion_->begin_after_insert();
   }
   if (demo_stage_ == "PLACE_CUP" && demo_independent_return_ &&
-      !start_side_return(reason, place_return_sequence_)) {
+      !start_place_return(reason)) {
     active_cup_motion_->cancel();
     fail_demo_stage("SIDE_BEFORE_MOTION", reason, false);
     return;
@@ -765,7 +765,9 @@ void TaskManager::tick_demo() {
     return;
   }
   const bool handover_fallback = side_failure_ && side_failure_->before_motion &&
-      demo_stage_ == "HANDOVER" && motion_.side_return_started();
+      ((demo_stage_ == "HANDOVER" && motion_.side_return_started()) ||
+          (demo_stage_ == "HANDOVER_CUP_BACK" && active_cup_motion_ &&
+              active_cup_motion_->side_return_started()));
   if (side_failure_ && !handover_fallback && !demo_cancel_requested_ && !side_stage_stop_sent_) {
     side_stage_stop_sent_ = true; // The stage stops; its end reports the side failure.
     if (active_cup_motion_) active_cup_motion_->cancel();
@@ -784,7 +786,10 @@ void TaskManager::tick_demo() {
     // The cell pick runs beside the left return, never beside a right one.
     const bool pick_waits =
         side_ && demo_stage_ == "PICK_DYNAMIXEL" && side_->active_arm() != "left";
-    if ((waits_for_side(demo_stage_) || pick_waits) && side_active()) {
+    const bool place_waits_for_stop = side_ && demo_stage_ == "PLACE_CUP" &&
+        active_side_sequence_ == "cup_back_right_return" &&
+        side_->result().state == ExecutionState::Cancelling;
+    if ((waits_for_side(demo_stage_) || pick_waits || place_waits_for_stop) && side_active()) {
       if (!side_waiting_) {
         side_waiting_ = true;
         side_wait_started_ = Clock::now();
@@ -854,6 +859,7 @@ void TaskManager::tick_demo() {
         if (!motion_.running()) outcome = &motion_.result();
       } else if (active_cup_motion_) {
         active_cup_motion_->tick();
+        watch_side();
         command_head_at_phase(active_cup_motion_->current_phase());
         if (elapsed(last_publish_) >= .2) publish_cup_target();
         if (!active_cup_motion_->running()) outcome = &active_cup_motion_->result();

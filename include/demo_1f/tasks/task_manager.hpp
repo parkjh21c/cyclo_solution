@@ -60,7 +60,8 @@ private:
   };
   static bool waits_for_side(const std::string & stage);
   bool side_active() const; // Running or stopping.
-  bool b2_return_ready(std::string & reason) const;
+  bool b2_return_ready(std::string & reason, const CupMotion * handover_back = nullptr) const;
+  bool start_place_return(std::string & reason);
   // Empty sequence: the port's configured return; otherwise that sequence in the same slot.
   // Its arm (not the name) decides the left or right return rules.
   bool start_side_return(std::string & reason, const std::string & sequence = {});
@@ -68,12 +69,15 @@ private:
   bool start_left_return(const std::string & sequence = "left_return");
   void cancel_side_return();
   void watch_side();
+  SideCallbacks side_callbacks();
   bool start_handover(const std::string & direction, std::string & reason, bool prepare_only = false);
   void tick_handover_action();
   bool side_blocks_cup(const std::string & name, const std::string & arm) const;
   SideMotionPort * side_{nullptr};
   bool demo_independent_return_{true};
   std::string place_return_sequence_; // approach.place_return_sequence; empty: the port's default
+  std::string active_side_sequence_;
+  bool cup_back_exit_confirmed_{false};
   bool side_watching_{false}, side_cancel_requested_{false}, side_waiting_{false};
   bool side_stage_stop_sent_{false};
   bool handover_fallback_return_started_{false};

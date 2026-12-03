@@ -11,6 +11,8 @@ public:
   bool start_sequence(const std::string & sequence, std::string & reason) override;
   bool prepare_sequence(const std::string & sequence, const Step & release) override;
   void discard_prepared() override;
+  bool passed_step(const std::string & step) const override;
+  bool at_goal() const override;
   void tick() override;
   void cancel() override;
   ExecutionResult result() const override;

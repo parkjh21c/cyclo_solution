@@ -57,6 +57,9 @@ public:
   virtual ExecutionResult side_result() const {
     return {};
   }
+  // Measured progress on the accepted side path.
+  virtual bool side_passed_step(const std::string &) const { return false; }
+  virtual bool side_at_goal() const { return false; }
 
   virtual void tick() = 0;
   virtual void cancel(

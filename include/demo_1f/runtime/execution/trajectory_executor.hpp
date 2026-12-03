@@ -39,6 +39,8 @@ public:
   void cancel_side(
       const std::string & code = "CANCELLED", const std::string & reason = "Cancelled") override;
   ExecutionResult side_result() const override;
+  bool side_passed_step(const std::string & step) const override;
+  bool side_at_goal() const override;
 
 private:
   using Move = moveit_msgs::action::MoveGroup;

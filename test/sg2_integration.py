@@ -152,6 +152,7 @@ def main(urdf_path, legacy=False, report=None, approach=False, approach_only=Fal
         speeds_config = config_dir / "speeds.yaml"
         if legacy:
             preset["smooth_motion"] = False
+            preset["cup_back_return_sequence"] = ""
             speeds = yaml.safe_load(speeds_config.read_text())
             sequence_speeds = speeds["handover_demo"]["ros__parameters"]["speeds"]["sequences"]
             for name, sequence in preset["motion_sequences"].items():

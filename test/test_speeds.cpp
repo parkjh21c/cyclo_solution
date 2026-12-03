@@ -29,6 +29,8 @@ const std::map<std::string, MotionScale> sequence_baseline = {
     {"handover_right_return.giver_home", {0.49, 0.49}},
     {"handover_left_retreat.left_retreat", {0.56, 0.56}},
     {"cup_right_return.giver_home", {0.35, 0.35}},
+    {"cup_back_right_return.cup_exit", {0.28, 0.28}},
+    {"cup_back_right_return.giver_home", {0.35, 0.35}},
     {"left_return.left_home_via", {0.35, 0.35}},
     {"left_return.left_home", {0.35, 0.35}},
     {"place_left_return.left_lift_via", {0.35, 0.35}},

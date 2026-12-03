@@ -3245,6 +3245,187 @@ TEST_F(B2HandoverFixture, PreviewWithoutReturnConfigurationDoesNotMoveOrSwapTheC
   EXPECT_TRUE(scene.scenes.empty());
 }
 
+class CupBackReturnFixture : public B2HandoverFixture {
+protected:
+  void SetUp() override {
+    B2HandoverFixture::SetUp();
+    robot.smooth_motion = true;
+    robot.cup_back_return_sequence = "cup_back_right_return";
+    auto exit = taught("cup_exit", "joint", "right", {.1});
+    exit.endpoints_only = exit.exit_along_line = true;
+    auto home = taught("giver_home", "joint", "right", {.2});
+    home.strict_objects = {"demo_place_cup"};
+    robot.motion_sequences[robot.cup_back_return_sequence].steps = {exit, home};
+    motion = std::make_unique<CupHandoverMotion>(robot, config, *context, executor, scene, "right");
+    motion->set_side_callbacks({
+        [this](const std::string & name, const Step & release) {
+          EXPECT_EQ(name, robot.cup_back_return_sequence);
+          EXPECT_EQ(release.target, std::vector<double>{0.});
+          EXPECT_EQ(executor.steps.back().name, "giver_release");
+          EXPECT_EQ(scene.scenes.size(), 3u);
+          EXPECT_EQ(scene.scenes.back().robot_state.attached_collision_objects.at(0).link_name,
+              robot.arms.at("left").tcp);
+          ++prepares;
+        },
+        [this](const std::string & name, std::string &) {
+          EXPECT_EQ(name, robot.cup_back_return_sequence);
+          EXPECT_EQ(executor.current.state, ExecutionState::Succeeded);
+          ++starts;
+          return true;
+        },
+        [this] { return side; },
+        [this] { ++cancels; side.state = ExecutionState::Cancelling; },
+        [this] { ++discards; },
+        [this](const std::string & name) { EXPECT_EQ(name, "cup_exit"); return passed; },
+    });
+  }
+
+  void reach_dispatch() {
+    std::string reason;
+    ASSERT_TRUE(motion->start("right", "cup", reason)) << reason;
+    for (int i = 0; i < 40 && starts == 0 && motion->running(); ++i) {
+      feedback();
+      complete();
+      motion->tick();
+    }
+    ASSERT_EQ(starts, 1);
+    EXPECT_EQ(prepares, 1);
+    EXPECT_EQ(discards, 1);
+    ASSERT_EQ(executor.steps.size(), 4u);
+    EXPECT_EQ(executor.steps.back().name, "giver_release");
+  }
+
+  std::unique_ptr<CupHandoverMotion> motion;
+  ExecutionResult side{ExecutionState::Running, {}, {}};
+  bool passed{false};
+  int prepares{0}, starts{0}, discards{0}, cancels{0};
+};
+
+TEST_F(CupBackReturnFixture, AcceptedGoalStillWaitsForTheExitAndSkipsLinRetreat) {
+  ASSERT_NO_FATAL_FAILURE(reach_dispatch());
+  passed = true;
+  motion->tick();
+  EXPECT_TRUE(motion->running());
+  side.motion_sent = side.goal_response_pending = true;
+  motion->tick();
+  EXPECT_TRUE(motion->running());
+  side.goal_response_pending = passed = false;
+  motion->tick();
+  EXPECT_TRUE(motion->running());
+  passed = true;
+  motion->tick();
+  EXPECT_TRUE(motion->result().sequence_completed);
+  EXPECT_EQ(motion->result().last_completed_step, "cup_exit");
+  EXPECT_EQ(executor.steps.size(), 4u);
+}
+
+TEST_F(CupBackReturnFixture, BeforeMotionFailureRunsTheExistingLinRetreat) {
+  ASSERT_NO_FATAL_FAILURE(reach_dispatch());
+  side = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", "collision"};
+  side.retryable_before_motion = true;
+  run(*motion);
+  EXPECT_TRUE(motion->result().sequence_completed);
+  EXPECT_FALSE(motion->side_return_started());
+  ASSERT_EQ(executor.steps.size(), 5u);
+  EXPECT_EQ(executor.steps.back().name, "cup_retreat");
+}
+
+TEST_F(CupBackReturnFixture, FailureAfterDispatchKeepsCupAttachedAndSkipsLinRetreat) {
+  ASSERT_NO_FATAL_FAILURE(reach_dispatch());
+  side = {ExecutionState::Failed, "EXECUTION_FAILED", "controller failed"};
+  side.motion_sent = true;
+  motion->tick();
+  EXPECT_EQ(motion->result().code, "SIDE_ARM_FAILED");
+  EXPECT_EQ(executor.steps.size(), 4u);
+  ASSERT_EQ(scene.scenes.size(), 3u);
+  EXPECT_EQ(scene.scenes.back().robot_state.attached_collision_objects.at(0).link_name,
+      robot.arms.at("left").tcp);
+}
+
+TEST_F(CupBackReturnFixture, CancelDuringReleaseDiscardsPreparationAndSendsNoReturn) {
+  std::string reason;
+  ASSERT_TRUE(motion->start("right", "cup", reason)) << reason;
+  for (int i = 0; i < 40 && prepares == 0; ++i) {
+    feedback();
+    complete();
+    motion->tick();
+  }
+  ASSERT_EQ(prepares, 1);
+  motion->cancel();
+  run(*motion);
+  EXPECT_EQ(motion->result().state, "CANCELLED");
+  EXPECT_EQ(discards, 1);
+  EXPECT_EQ(starts, 0);
+  EXPECT_EQ(executor.steps.size(), 4u);
+}
+
+TEST_F(CupBackReturnFixture, CancelWhileWaitingForExitWaitsForTheSideStop) {
+  ASSERT_NO_FATAL_FAILURE(reach_dispatch());
+  side.motion_sent = true;
+  motion->cancel();
+  motion->tick();
+  EXPECT_TRUE(motion->running());
+  side.state = ExecutionState::Cancelled;
+  motion->tick();
+  EXPECT_EQ(motion->result().state, "CANCELLED");
+  EXPECT_EQ(cancels, 1);
+  EXPECT_EQ(executor.steps.size(), 4u);
+}
+
+TEST_F(CupBackReturnFixture, DispatchTimeoutFallsBackOnlyAfterTheUnsentReturnIsCancelled) {
+  robot.planning_time = .001;
+  ASSERT_NO_FATAL_FAILURE(reach_dispatch());
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  motion->tick();
+  EXPECT_EQ(cancels, 1);
+  EXPECT_TRUE(motion->running());
+  EXPECT_EQ(executor.steps.size(), 4u);
+  side.state = ExecutionState::Cancelled;
+  run(*motion);
+  EXPECT_TRUE(motion->result().sequence_completed);
+  EXPECT_EQ(motion->result().last_completed_step, "cup_retreat");
+}
+
+TEST_F(CupBackReturnFixture, SentButUnansweredGoalTimesOutWithoutLinRetreat) {
+  robot.planning_time = .001;
+  ASSERT_NO_FATAL_FAILURE(reach_dispatch());
+  side.motion_sent = side.goal_response_pending = true;
+  std::this_thread::sleep_for(2ms);
+  motion->tick();
+  EXPECT_EQ(cancels, 1);
+  side.state = ExecutionState::Cancelled;
+  motion->tick();
+  EXPECT_EQ(motion->result().code, "SIDE_ARM_FAILED");
+  EXPECT_EQ(executor.steps.size(), 4u);
+}
+
+TEST_F(CupBackReturnFixture, EmptySwitchRunsLegacyLinWithoutSidePreparation) {
+  robot.cup_back_return_sequence.clear();
+  std::string reason;
+  ASSERT_TRUE(motion->start("right", "cup", reason)) << reason;
+  run(*motion);
+  EXPECT_TRUE(motion->result().sequence_completed);
+  EXPECT_EQ(motion->result().last_completed_step, "cup_retreat");
+  EXPECT_EQ(prepares, 0);
+  EXPECT_EQ(starts, 0);
+}
+
+TEST_F(CupBackReturnFixture, PreviewAndLeftGiverNeverStartTheRightReturn) {
+  std::string reason;
+  ASSERT_TRUE(motion->start("right", "cup", reason, false)) << reason;
+  motion->tick();
+  EXPECT_TRUE(motion->result().sequence_completed);
+  EXPECT_TRUE(executor.steps.empty());
+  CupHandoverMotion left(robot, config, *context, executor, scene, "left");
+  EXPECT_TRUE(left.side_return_sequence().empty());
+  ASSERT_TRUE(left.start("left", "cup", reason)) << reason;
+  run(left);
+  EXPECT_TRUE(left.result().sequence_completed);
+  EXPECT_EQ(left.result().last_completed_step, "cup_retreat");
+  EXPECT_EQ(prepares, 0);
+  EXPECT_EQ(starts, 0);
+}
+
 TEST_F(CupHandoverFixture, RightGiverHandsTheCupBackToTheLeft) {
   config.independent_return = false;
   MotionSequence open, grasp, release;

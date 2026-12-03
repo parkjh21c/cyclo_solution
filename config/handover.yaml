@@ -32,6 +32,7 @@ handover_demo:
     gripper_goal_tolerance: 0.004
     smooth_motion: true
     handover_return_sequence: handover_right_return  # "" restores the two-arm retreat.
+    cup_back_return_sequence: cup_back_right_return  # "" restores the separate LIN retreat.
     path_simplification_tolerance: 0.002
     trajectory_sample_period: 0.01
     continuous_start_tolerance: 0.01
@@ -341,6 +342,20 @@ handover_demo:
           - 0.0
           - 0.35
           - 0.0
+      cup_back_right_return:
+        steps: [cup_exit, giver_home]
+        cup_exit:
+          type: joint
+          arm: giver
+          exit_along_line: true
+          timeout: 45.0
+          target: [-0.16689005, -0.56646028, 0.46308456, -1.40465305, -0.59675961, -0.22609564, 1.27616791]
+        giver_home:
+          type: joint
+          arm: giver
+          tolerance: 0.01
+          timeout: 45.0
+          target: [1.05, 0.0, 0.0, -2.27, 0.0, 0.35, 0.0]
       # Left arm back to the initial pose after REFINE_CUP (demo.left_return_after_refine).
       left_return:
         steps:

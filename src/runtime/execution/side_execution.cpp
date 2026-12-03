@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace demo_1f {
 namespace {
@@ -74,6 +75,82 @@ ExecutionResult TrajectoryExecutor::side_result() const {
   outcome.motion_sent = side_->sent;
   outcome.goal_response_pending = side_->goal_response_pending;
   return outcome;
+}
+
+bool TrajectoryExecutor::side_at_goal() const {
+  const auto side = side_;
+  if (!side || side->result.state != ExecutionState::Succeeded || side->steps.empty()) return false;
+  const auto snapshot = context_.snapshot();
+  const auto & names = config_.arms.at(side->arm).joints;
+  const auto & goal = side->steps.back();
+  std::string reason;
+  for (size_t j = 0; j < names.size(); ++j) {
+    const auto current = snapshot.joints.find(names[j]);
+    if (current == snapshot.joints.end() ||
+        !context_.joint_stationary(names[j], current->second, reason) ||
+        std::abs(current->second.position - goal.target[j]) > goal.tolerance) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool TrajectoryExecutor::side_passed_step(const std::string & step) const {
+  const auto side = side_;
+  if (!side || !side->sent || side->goal_response_pending || side->rejected ||
+      (side->result.state != ExecutionState::Running &&
+          side->result.state != ExecutionState::Succeeded)) {
+    return false;
+  }
+  const auto found = std::find_if(side->steps.begin(), side->steps.end(),
+      [&](const Step & candidate) { return candidate.name == step; });
+  const size_t index = found - side->steps.begin();
+  if (index >= side->path.segment_end_times.size()) return false;
+  const auto & path = side->path.trajectory.joint_trajectory;
+  const auto snapshot = context_.snapshot();
+  std::vector<double> measured;
+  auto received = Clock::now();
+  for (const auto & joint : path.joint_names) {
+    const auto current = snapshot.joints.find(joint);
+    if (current == snapshot.joints.end() || current->second.received <= side->sent_at ||
+        !context_.joint_fresh(current->second)) {
+      return false;
+    }
+    measured.push_back(current->second.position);
+    received = std::min(received, current->second.received);
+  }
+  const double boundary = side->path.segment_end_times[index];
+  if (std::chrono::duration<double>(received - side->sent_at).count() < boundary) return false;
+
+  // Project measured joints onto the sampled path; ties keep the earlier progress.
+  double best_distance = std::numeric_limits<double>::infinity();
+  double progress = 0, tracking_error = best_distance;
+  for (size_t i = 1; i < path.points.size(); ++i) {
+    const auto & from = path.points[i - 1];
+    const auto & to = path.points[i];
+    double dot = 0, length_squared = 0;
+    for (size_t j = 0; j < measured.size(); ++j) {
+      const double delta = to.positions[j] - from.positions[j];
+      dot += (measured[j] - from.positions[j]) * delta;
+      length_squared += delta * delta;
+    }
+    const double fraction = length_squared > 0 ? std::clamp(dot / length_squared, 0.0, 1.0) : 0;
+    double distance = 0, max_error = 0;
+    for (size_t j = 0; j < measured.size(); ++j) {
+      const double expected = from.positions[j] + fraction * (to.positions[j] - from.positions[j]);
+      const double error = measured[j] - expected;
+      distance += error * error;
+      max_error = std::max(max_error, std::abs(error));
+    }
+    if (distance < best_distance) {
+      const double begin = rclcpp::Duration(from.time_from_start).seconds();
+      const double end = rclcpp::Duration(to.time_from_start).seconds();
+      progress = begin + fraction * (end - begin);
+      best_distance = distance;
+      tracking_error = max_error;
+    }
+  }
+  return progress + 1e-8 >= boundary && tracking_error <= config_.continuous_start_tolerance;
 }
 
 std::string TrajectoryExecutor::side_steps_error(const std::vector<Step> & steps) const {
@@ -367,6 +444,19 @@ void TrajectoryExecutor::prepare_side(
           throw std::runtime_error("Cannot load the planning scene");
         }
         apply_measured(*scene, config, snapshot);
+        for (const auto & step : steps) {
+          for (const auto & id : step.strict_objects) {
+            const auto * attached = scene->getCurrentState().getAttachedBody(id);
+            if (id == "demo_place_cup" && steps.front().name == "cup_exit" &&
+                (!attached || attached->getAttachedLinkName() != config.arms.at("left").tcp ||
+                    attached->getShapes().empty())) {
+              throw std::runtime_error("demo_place_cup must be attached to the left TCP");
+            }
+            if (!attached && !scene->getWorld()->hasObject(id)) {
+              throw std::runtime_error("Missing strict collision object: " + id);
+            }
+          }
+        }
         SidePlan plan;
         plan.path = smooth_segments(segments, steps, config, model);
         validate_smooth_path(plan.path, steps, config, *scene);

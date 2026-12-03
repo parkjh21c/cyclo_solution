@@ -1,5 +1,6 @@
 #include "demo_1f/tasks/task_manager.hpp"
 #include "demo_1f/tasks/demo_recovery.hpp"
+#include "demo_1f/motions/handover/cup_handover_motion.hpp"
 #include <algorithm>
 #include <functional>
 #include <gtest/gtest.h>
@@ -105,6 +106,7 @@ class Side : public SideMotionPort {
 public:
   int starts = 0, cancels = 0;
   bool stall = false, refuse = false;
+  bool stall_cup_back = false, cup_exit_passed = false, home = false;
   bool cancel_stalls = false; // Cancel leaves the stop unconfirmed until the test ends it.
   // Left return (start_sequence): unsupported unless enabled, as the port default.
   bool left_supported = false, stall_left = false, refuse_left = false;
@@ -116,7 +118,7 @@ public:
   ExecutionResult state;
   std::string sequence_arm(const std::string & sequence) const override {
     if (sequence.empty() || sequence == "cup_right_return" ||
-        sequence == "handover_right_return") return "right";
+        sequence == "handover_right_return" || sequence == "cup_back_right_return") return "right";
     return sequence == "left_return" || sequence == "place_left_return" ? "left" : std::string();
   }
   bool start_sequence(const std::string & sequence, std::string & reason) override {
@@ -141,6 +143,10 @@ public:
     return true;
   }
   void discard_prepared() override { ++discards; }
+  bool passed_step(const std::string & step) const override {
+    return step == "cup_exit" && cup_exit_passed;
+  }
+  bool at_goal() const override { return home; }
   bool start(std::string & reason) override { return start_right("right_return", reason); }
   bool start_right(const std::string & sequence, std::string & reason) {
     ++starts;
@@ -156,7 +162,9 @@ public:
     return true;
   }
   void tick() override {
-    if (state.state == ExecutionState::Running && !(active == "left" ? stall_left : stall)) {
+    const bool pause_back = stall_cup_back && !order.empty() && order.back() == "cup_back_right_return";
+    if (state.state == ExecutionState::Running && !pause_back &&
+        !(active == "left" ? stall_left : stall)) {
       state.state = ExecutionState::Succeeded;
     }
   }
@@ -292,6 +300,8 @@ protected:
   std::vector<TaskManagerTestAccess::Request> observed_requests;
   std::vector<rclcpp_action::GoalUUID> accepted_pick_ids, cancelled_pick_ids;
 
+  virtual CupMotion & handover_back_module() { return *handover_back; }
+
   void SetUp() override {
     std::vector<rclcpp::Parameter> overrides = {rclcpp::Parameter("demo.retry_delay", .01),
         rclcpp::Parameter("demo.withdraw_cup", withdraw_enabled),
@@ -362,7 +372,8 @@ protected:
         std::vector<CupMotionRegistration>{{"/approach_cup", *approach}, {"/refine_cup", *refine},
             {"/withdraw_cup", *withdraw}, {"/pick_cup", *pick_cup},
             {"/handover_cup", *handover_cup}, {"/pour_cup", *pour},
-            {"/handover_cup_back", *handover_back}, {"/place_cup", *place}}, initial.get(), &head, &side);
+            {"/handover_cup_back", handover_back_module()}, {"/place_cup", *place}},
+        initial.get(), &head, &side);
     backend_node = separate_backend ? std::make_shared<rclcpp::Node>("fake_pick_backend") : node;
     if (separate_backend) backend_loop.add_node(backend_node);
     backend = rclcpp_action::create_server<Pick>(backend_node, "/dynamixel_pick/execute",
@@ -2024,6 +2035,167 @@ protected:
     handover_back->may_finish = [this] { side.stall = true; return true; };
   }
 };
+
+class CupBackTaskTest : public B2PlaceTest {
+protected:
+  void SetUp() override {
+    place_sequence = "cup_right_return";
+    B2PlaceTest::SetUp();
+    side.stall_cup_back = true;
+    back_client = rclcpp_action::create_client<CupAction>(node, "/handover_cup_back");
+    ASSERT_TRUE(back_client->wait_for_action_server(2s));
+  }
+
+  CupMotion & handover_back_module() override {
+    config.smooth_motion = true;
+    config.cup_back_return_sequence = "cup_back_right_return";
+    cup_config.other_arm_return_sequence = "right_return";
+    cup_config.place_return_sequence = place_sequence;
+    Step open{"receiver_open", "gripper", "left", {0.0}};
+    Step insert{"cup_insert", "linear", "left", {.38, -.05, .95, 0, 0, 0, 1}, "base_link"};
+    Step close{"receiver_close", "gripper", "left", {.8}};
+    Step release{"giver_release", "gripper", "right", {0.0}};
+    Step retreat{"cup_retreat", "linear", "right", {.38, -.16, 1., 0, 0, 0, 1}, "base_link"};
+    Step exit{"cup_exit", "joint", "right", {.1}};
+    exit.exit_along_line = exit.endpoints_only = true;
+    Step home{"giver_home", "joint", "right", {.2}};
+    config.motion_sequences["cup_right_to_left"].steps = {open};
+    config.motion_sequences["cup_right_to_left_grasp"].steps = {insert, close};
+    config.motion_sequences["cup_right_to_left_release"].steps = {release, retreat};
+    config.motion_sequences["right_return"].steps = {home};
+    config.motion_sequences["cup_right_return"].steps = {home};
+    home.strict_objects = {"demo_place_cup"};
+    config.motion_sequences[config.cup_back_return_sequence].steps = {exit, home};
+    back = std::make_unique<CupHandoverMotion>(config, cup_config, *context, executor, scene, "right");
+    return *back;
+  }
+
+  bool until(const std::function<bool()> & condition) {
+    const auto started = Clock::now();
+    while (!condition() && elapsed(started) < 4.) pump();
+    return condition();
+  }
+
+  bool back_started() {
+    return until([&] { return !side.order.empty() && side.order.back() == "cup_back_right_return"; });
+  }
+
+  auto send_back() {
+    CupAction::Goal request;
+    request.arm = "right";
+    request.cup_id = "cup";
+    request.execute = true;
+    auto accepted = back_client->async_send_goal(request);
+    wait(accepted);
+    return accepted.get();
+  }
+
+  std::unique_ptr<CupHandoverMotion> back;
+  rclcpp_action::Client<CupAction>::SharedPtr back_client;
+};
+
+TEST_F(CupBackTaskTest, DemoPlaceWaitsForExitAndReusesTheRunningOrArrivedReturn) {
+  for (bool arrived : {false, true}) {
+    SCOPED_TRACE(arrived);
+    side.stall_cup_back = true;
+    side.cup_exit_passed = side.home = false;
+    const auto placements = place->runs;
+    const auto returns = std::count(side.order.begin(), side.order.end(), "cup_back_right_return");
+    auto goal = send();
+    ASSERT_TRUE(goal);
+    ASSERT_TRUE(until([&] {
+      return std::count(side.order.begin(), side.order.end(), "cup_back_right_return") > returns;
+    }));
+    const auto starts = side.starts;
+    side.state.motion_sent = true;
+    for (int i = 0; i < 40; ++i) pump();
+    EXPECT_EQ(place->runs, placements);
+    side.cup_exit_passed = true;
+    if (arrived) {
+      side.state.state = ExecutionState::Succeeded;
+      side.home = true;
+    }
+    ASSERT_TRUE(until([&] { return place->runs > placements; }));
+    EXPECT_EQ(side.starts, starts);
+    EXPECT_EQ(side.state.state, arrived ? ExecutionState::Succeeded : ExecutionState::Running);
+    side.stall_cup_back = false;
+    auto result = client->async_get_result(goal);
+    wait(result);
+    ASSERT_TRUE(result.get().result->success) << result.get().result->message;
+    cell_picks = 0;
+  }
+}
+
+TEST_F(CupBackTaskTest, StandaloneBackWaitsForHomeAndPlaceDoesNotRestartTheReturn) {
+  auto goal = send_back();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(back_started());
+  auto result = back_client->async_get_result(goal);
+  side.state.motion_sent = true;
+  side.cup_exit_passed = true;
+  ASSERT_TRUE(until([&] { return back->result().sequence_completed; }));
+  EXPECT_EQ(result.wait_for(0s), std::future_status::timeout);
+  EXPECT_FALSE(send_place());
+  side.state.state = ExecutionState::Succeeded;
+  side.home = true;
+  wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  auto placement = send_place();
+  ASSERT_TRUE(placement);
+  auto placed = cup_client->async_get_result(placement);
+  wait(placed);
+  EXPECT_TRUE(placed.get().result->success);
+  EXPECT_EQ(side.order, std::vector<std::string>{"cup_back_right_return"});
+}
+
+TEST_F(CupBackTaskTest, BeforeMotionFallbackClearsFailureAndStartsLegacyReturnAtPlace) {
+  auto goal = send();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(back_started());
+  side.fail(true);
+  auto result = client->async_get_result(goal);
+  wait(result);
+  EXPECT_TRUE(result.get().result->success) << result.get().result->message;
+  EXPECT_NE(std::find(executor.executed.begin(), executor.executed.end(), "cup_retreat"),
+      executor.executed.end());
+  EXPECT_EQ(side.order, (std::vector<std::string>{
+      "right_return", "cup_back_right_return", "cup_right_return"}));
+  EXPECT_FALSE(TaskManagerTestAccess::side_failed(*manager));
+}
+
+TEST_F(CupBackTaskTest, StandaloneCancelAfterExitWaitsForTheRightArmStop) {
+  side.cancel_stalls = true;
+  auto goal = send_back();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(back_started());
+  side.state.motion_sent = true;
+  side.cup_exit_passed = true;
+  ASSERT_TRUE(until([&] { return back->result().sequence_completed; }));
+  auto result = back_client->async_get_result(goal);
+  auto cancel = back_client->async_cancel_goal(goal);
+  wait(cancel);
+  ASSERT_EQ(cancel.get()->goals_canceling.size(), 1u);
+  EXPECT_EQ(side.cancels, 1);
+  EXPECT_EQ(result.wait_for(0s), std::future_status::timeout);
+  side.state.state = ExecutionState::Cancelled;
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_FALSE(result.get().result->success);
+}
+
+TEST_F(CupBackTaskTest, SideFailureBeforeExitAbortsBackAndBlocksStandalonePlace) {
+  auto goal = send_back();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(back_started());
+  side.fail(false);
+  side.state.motion_sent = true;
+  auto result = back_client->async_get_result(goal);
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(result.get().result->error_code, "SIDE_ARM_FAILED");
+  EXPECT_FALSE(send_place());
+  EXPECT_EQ(place->runs, 0);
+}
 
 TEST_F(B2PlaceTest, DemoStartsPlaceReturnAndWaitsBeforeFinalInitial) {
   hold_return_at_place();

@@ -2,6 +2,7 @@
 #include "demo_1f/runtime/config.hpp"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace demo_1f {
 CupHandoverMotion::CupHandoverMotion(const Config & robot,
@@ -13,12 +14,39 @@ CupHandoverMotion::CupHandoverMotion(const Config & robot,
     : CupMotion(robot, config, context, executor, scene),
       giver_(giver),
       receiver_(giver == "left" ? "right" : "left"),
-      sequence_(robot, context, executor) {}
+      sequence_(robot, context, executor, *this) {}
 
 void CupHandoverMotion::reset() {
   running_sequence_.clear();
   cancel_requested_ = continuous_tried_ = inserted_ = false;
+  side_prepared_ = side_pending_ = side_return_started_ = false;
+  side_goal_sent_ = side_start_timed_out_ = false;
+  fallback_release_ = {};
   start_joints_.clear();
+}
+
+void CupHandoverMotion::set_side_callbacks(SideCallbacks side) {
+  side_ = std::move(side);
+}
+
+std::string CupHandoverMotion::side_return_sequence() const {
+  return giver_ == "right" && config_.independent_return ? robot_.cup_back_return_sequence
+                                                        : std::string{};
+}
+
+void CupHandoverMotion::CupSequence::step_started(const Step & step) {
+  if (step.name != "giver_release" || motion_.fallback_release_.steps.empty() ||
+      !motion_.side_.prepare) {
+    return;
+  }
+  motion_.side_prepared_ = true;
+  motion_.side_.prepare(motion_.side_return_sequence(), step);
+}
+
+void CupHandoverMotion::CupSequence::step_completed(const Step & step) {
+  if (step.name == "giver_release" && !motion_.fallback_release_.steps.empty()) {
+    motion_.release_completed_at_ = Clock::now();
+  }
 }
 
 std::vector<Step> CupHandoverMotion::continuous_steps(std::string & reason) const {
@@ -155,6 +183,11 @@ bool CupHandoverMotion::is_ready_to_start(const std::string & arm,
       reason = "Independent cup return: " + error;
       return false;
     }
+    if (const auto error = cup_back_return_error(robot_, config_.independent_return);
+        !error.empty()) {
+      reason = error;
+      return false;
+    }
   }
   return !execute || sequence_.is_ready_to_start(*first, reason);
 }
@@ -185,6 +218,11 @@ bool CupHandoverMotion::start_sequence(const std::string & name) {
       execution.steps.erase(std::remove_if(execution.steps.begin(), execution.steps.end(),
           [](const Step & step) { return step.name == "giver_via" || step.name == "giver_home"; }),
           execution.steps.end());
+      if (!side_return_sequence().empty()) {
+        fallback_release_ = execution;
+        fallback_release_.steps.erase(fallback_release_.steps.begin());
+        execution.steps.resize(1);
+      }
     }
   }
   if (!selected || !sequence_.start(execution, reason,
@@ -217,12 +255,15 @@ void CupHandoverMotion::finish_cancelled() {
 }
 
 void CupHandoverMotion::cancel() {
-  if (!running()) {
+  if (!running() || cancel_requested_) {
     return;
   }
   cancel_requested_ = true;
   result_.state = "CANCELLING";
-  if (sequence_.running()) {
+  discard_return_preparation();
+  if (side_pending_) {
+    if (!side_start_timed_out_) side_.cancel();
+  } else if (sequence_.running()) {
     sequence_.cancel();
   } else if (moving_) {
     executor_.cancel();
@@ -232,8 +273,107 @@ void CupHandoverMotion::cancel() {
   // A scene swap in flight completes first so the cup model never ends up detached.
 }
 
+void CupHandoverMotion::discard_return_preparation() {
+  if (!side_prepared_) return;
+  side_prepared_ = false;
+  if (side_.discard) side_.discard();
+}
+
+void CupHandoverMotion::start_return() {
+  std::string reason;
+  if (!side_.start || !side_.result || !side_.cancel || !side_.passed_step) {
+    reason = "side return callbacks unavailable";
+  } else if (side_.start(side_return_sequence(), reason)) {
+    side_pending_ = side_return_started_ = true;
+    phase("CUP_WAIT_RIGHT_EXIT");
+    result_.detail = "Waiting for the right arm to pass cup_exit";
+  }
+  discard_return_preparation();
+  if (!side_pending_) fallback_retreat(reason);
+}
+
+void CupHandoverMotion::fallback_retreat(const std::string & reason) {
+  RCLCPP_WARN(rclcpp::get_logger("handover_demo.cup"),
+      "Cup handover back using cup_retreat: %s", reason.c_str());
+  side_pending_ = side_return_started_ = false;
+  auto retreat = std::move(fallback_release_);
+  fallback_release_ = {};
+  phase("CUP_HANDOVER_RELEASE");
+  std::string error;
+  if (sequence_.start(retreat, error, "Cup handover; continuing with cup_retreat")) {
+    running_sequence_ = "cup_right_to_left_release";
+  } else {
+    fail("NOT_READY", error);
+  }
+}
+
+void CupHandoverMotion::tick_return() {
+  const auto outcome = side_.result();
+  if (outcome.motion_sent && !side_goal_sent_) {
+    side_goal_sent_ = true;
+    RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"),
+        "Cup handover back giver_release complete to right goal sent: %.3f s",
+        elapsed(release_completed_at_));
+  }
+  if (outcome.state == ExecutionState::Cancelling) return;
+  const bool running = outcome.state == ExecutionState::Running;
+  if (outcome.state == ExecutionState::StopUnconfirmed) {
+    side_pending_ = false;
+    fail("STOP_UNCONFIRMED", outcome.detail);
+    return;
+  }
+  if (cancel_requested_) {
+    if (!running) {
+      side_pending_ = false;
+      finish_cancelled();
+    }
+    return;
+  }
+  if (outcome.retryable_before_motion ||
+      (side_start_timed_out_ && !side_goal_sent_ && outcome.state == ExecutionState::Cancelled)) {
+    fallback_retreat(side_start_timed_out_ ? "right goal wait timed out before dispatch"
+                                          : outcome.code + ": " + outcome.detail);
+    return;
+  }
+  const bool accepted = outcome.motion_sent && !outcome.goal_response_pending;
+  if (!side_start_timed_out_ && accepted &&
+      (running || outcome.state == ExecutionState::Succeeded) && side_.passed_step("cup_exit")) {
+    side_pending_ = false;
+    fallback_release_ = {};
+    result_.last_completed_step = "cup_exit";
+    RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"),
+        "Cup handover back passed cup_exit (80 mm waypoint) %.3f s after giver_release",
+        elapsed(release_completed_at_));
+    complete_transfer();
+    return;
+  }
+  if (running) {
+    if (!accepted && !side_start_timed_out_ && elapsed(release_completed_at_) >= robot_.planning_time) {
+      side_start_timed_out_ = true;
+      side_.cancel();
+    }
+    return;
+  }
+  side_pending_ = false;
+  fail("SIDE_ARM_FAILED", side_start_timed_out_ ? "Timed out waiting for the right goal: " + outcome.detail
+      : outcome.state == ExecutionState::Succeeded ? "Right cup_exit passage was not confirmed"
+      : outcome.code + ": " + outcome.detail);
+}
+
+void CupHandoverMotion::complete_transfer() {
+  at_observation_pose_ = true;
+  result_.state = "SUCCEEDED";
+  result_.sequence_completed = true;
+  result_.detail = receiver_ + " hand holds the cup; transfer is not sensor-verified";
+  phase("CUP_HANDOVER_COMPLETE");
+}
+
 void CupHandoverMotion::tick() {
   if (!running()) {
+    return;
+  }
+  if (side_pending_) {
+    tick_return();
     return;
   }
   const std::string base = "cup_" + giver_ + "_to_" + receiver_;
@@ -344,10 +484,12 @@ void CupHandoverMotion::tick() {
   const std::string done = running_sequence_;
   running_sequence_.clear();
   if (outcome.state == "CANCELLED" || (cancel_requested_ && outcome.state != "SUCCEEDED")) {
+    discard_return_preparation();
     finish_cancelled();
     return;
   }
   if (outcome.state != "SUCCEEDED") {
+    discard_return_preparation();
     fail(outcome.code.empty() ? "EXECUTION_FAILED" : outcome.code,
         done + ": " + outcome.detail);
     return;
@@ -371,10 +513,15 @@ void CupHandoverMotion::tick() {
     apply_swap_scene();
     return;
   }
-  at_observation_pose_ = true;
-  result_.state = "SUCCEEDED";
-  result_.sequence_completed = true;
-  result_.detail = receiver_ + " hand holds the cup; transfer is not sensor-verified";
-  phase("CUP_HANDOVER_COMPLETE");
+  if (!fallback_release_.steps.empty()) {
+    if (cancel_requested_) {
+      discard_return_preparation();
+      finish_cancelled();
+    } else {
+      start_return();
+    }
+    return;
+  }
+  complete_transfer();
 }
 } // namespace demo_1f

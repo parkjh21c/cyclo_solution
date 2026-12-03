@@ -169,6 +169,7 @@ struct Config {
   bool tf_spin_thread{false}; // True: TF received on tf2_ros's own thread, not the node executor.
   bool smooth_motion{false};
   std::string handover_return_sequence;
+  std::string cup_back_return_sequence;
   double path_simplification_tolerance{0.002};
   double trajectory_sample_period{0.01};
   double continuous_start_tolerance{0.01};

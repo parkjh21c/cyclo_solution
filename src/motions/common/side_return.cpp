@@ -45,6 +45,14 @@ void SideReturn::discard_prepared() {
   executor_.discard_prepared_side();
 }
 
+bool SideReturn::passed_step(const std::string & step) const {
+  return executor_.side_passed_step(step);
+}
+
+bool SideReturn::at_goal() const {
+  return executor_.side_at_goal();
+}
+
 void SideReturn::tick() {
   executor_.tick_side();
 }

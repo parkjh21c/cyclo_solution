@@ -120,13 +120,39 @@ bool TaskManager::side_active() const {
   return state == ExecutionState::Running || state == ExecutionState::Cancelling;
 }
 
-bool TaskManager::b2_return_ready(std::string & reason) const {
+bool TaskManager::b2_return_ready(std::string & reason, const CupMotion * handover_back) const {
   if (!side_ || side_->sequence_arm(place_return_sequence_) != "right") {
     reason = "Independent cup return requires a configured right-arm side port" +
         (place_return_sequence_.empty() ? std::string() : " running " + place_return_sequence_);
     return false;
   }
+  if (handover_back) {
+    const auto sequence = handover_back->side_return_sequence();
+    if (!sequence.empty() && side_->sequence_arm(sequence) != "right") {
+      reason = "Cup handover back requires a right-arm side sequence: " + sequence;
+      return false;
+    }
+  } else if (active_side_sequence_ == "cup_back_right_return" && !cup_back_exit_confirmed_) {
+    const auto outcome = side_->result();
+    if (outcome.motion_sent && !outcome.retryable_before_motion) {
+      reason = "Cup handover back has not confirmed cup_exit";
+      return false;
+    }
+  }
   return true;
+}
+
+bool TaskManager::start_place_return(std::string & reason) {
+  if (!b2_return_ready(reason)) return false;
+  if (active_side_sequence_ == "cup_back_right_return" && cup_back_exit_confirmed_) {
+    const auto outcome = side_->result();
+    if (outcome.state == ExecutionState::Running) return true;
+    if (outcome.state == ExecutionState::Succeeded && side_->at_goal()) {
+      RCLCPP_INFO(node_.get_logger(), "Side right: Already at giver_home from cup_back_right_return");
+      return true;
+    }
+  }
+  return start_side_return(reason, place_return_sequence_);
 }
 
 bool TaskManager::start_side_return(std::string & reason, const std::string & sequence) {
@@ -149,12 +175,15 @@ bool TaskManager::start_side_return(std::string & reason, const std::string & se
     return false;
   }
   side_failure_.reset();
+  active_side_sequence_.clear();
+  cup_back_exit_confirmed_ = false;
   side_cancel_requested_ = side_stage_stop_sent_ = false;
   side_left_return_ = left;
   if (!(named ? side_->start_sequence(sequence, reason) : side_->start(reason))) {
     RCLCPP_WARN(node_.get_logger(), "%s arm return not started: %s", arm.c_str(), reason.c_str());
     return false;
   }
+  active_side_sequence_ = sequence;
   side_started_at_ = Clock::now();
   if (!left) side_return_seconds_ = -1;
   side_watching_ = true;
@@ -213,9 +242,8 @@ bool TaskManager::side_blocks_cup(const std::string & name, const std::string & 
   return !one_arm || arm == "both" || arm == side_->active_arm();
 }
 
-bool TaskManager::start_handover(
-    const std::string & direction, std::string & reason, bool prepare_only) {
-  return motion_.start(direction, reason, prepare_only, {
+SideCallbacks TaskManager::side_callbacks() {
+  return {
       [this](const std::string & sequence, const Step & release) {
         if (side_) side_->prepare_sequence(sequence, release);
       },
@@ -232,7 +260,19 @@ bool TaskManager::start_handover(
       },
       [this]() { cancel_side_return(); },
       [this]() { if (side_) side_->discard_prepared(); },
-  });
+      [this](const std::string & step) {
+        if (!side_ || !side_->passed_step(step)) return false;
+        if (active_side_sequence_ == "cup_back_right_return" && step == "cup_exit") {
+          cup_back_exit_confirmed_ = true;
+        }
+        return true;
+      },
+  };
+}
+
+bool TaskManager::start_handover(
+    const std::string & direction, std::string & reason, bool prepare_only) {
+  return motion_.start(direction, reason, prepare_only, side_callbacks());
 }
 
 rclcpp_action::Server<TaskManager::Action>::SharedPtr TaskManager::make_handover_server(

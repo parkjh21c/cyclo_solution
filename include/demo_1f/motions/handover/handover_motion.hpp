@@ -1,17 +1,11 @@
 #pragma once
 #include "demo_1f/motions/common/sequence_motion.hpp"
-#include <functional>
+#include "demo_1f/core/side_motion_port.hpp"
 
 namespace demo_1f {
 class HandoverMotion : public SequenceMotion {
 public:
-  struct SideCallbacks {
-    std::function<void(const std::string &, const Step &)> prepare;
-    std::function<bool(const std::string &, std::string &)> start;
-    std::function<ExecutionResult()> result;
-    std::function<void()> cancel;
-    std::function<void()> discard;
-  };
+  using SideCallbacks = demo_1f::SideCallbacks;
 
   HandoverMotion(const Config & config, RobotContext & context, ExecutorPort & executor)
       : SequenceMotion(config, context, executor) {}

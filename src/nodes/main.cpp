@@ -48,6 +48,10 @@ int main(int argc, char ** argv) {
         !error.empty()) {
       throw std::invalid_argument("handover_return_sequence: " + error);
     }
+    if (const auto error = demo_1f::cup_back_return_error(config, approach_config.independent_return);
+        !error.empty()) {
+      throw std::invalid_argument("cup_back_return_sequence: " + error);
+    }
     if (approach_config.independent_return) {
       const auto error = demo_1f::independent_return_error(config, approach_config);
       if (!config.smooth_motion || !error.empty()) {

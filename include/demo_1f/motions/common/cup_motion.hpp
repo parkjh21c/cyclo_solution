@@ -1,6 +1,7 @@
 #pragma once
 #include "demo_1f/core/executor_port.hpp"
 #include "demo_1f/core/motion_result.hpp"
+#include "demo_1f/core/side_motion_port.hpp"
 #include "demo_1f/motions/common/cup_scene.hpp"
 #include "demo_1f/runtime/state/robot_context.hpp"
 
@@ -37,6 +38,9 @@ public:
   virtual bool continued_into_handover() const { return false; } // Last pick ran them.
   // Handover side, after start(): the receiver is already inserted; go straight to the grasp.
   virtual void begin_after_insert() {}
+  virtual void set_side_callbacks(SideCallbacks) {}
+  virtual std::string side_return_sequence() const { return {}; }
+  virtual bool side_return_started() const { return false; }
   // A new /run_demo (not a resume): forget what earlier runs left.
   virtual void begin_demo_run() {}
   bool running() const;

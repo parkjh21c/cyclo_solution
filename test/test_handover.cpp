@@ -121,6 +121,51 @@ TEST(HandoverReturnConfig, RejectsExitFlagOutsideSameArmJointPair) {
       std::invalid_argument);
 }
 
+TEST(CupBackReturnConfig, LoadsTheExitWaypointWithoutStrictCupChecks) {
+  auto config = taught_handover_config();
+  ASSERT_EQ(config.cup_back_return_sequence, "cup_back_right_return");
+  const auto & steps = config.motion_sequences.at(config.cup_back_return_sequence).steps;
+  ASSERT_EQ(steps.size(), 2u);
+  EXPECT_TRUE(steps.front().exit_along_line);
+  EXPECT_TRUE(steps.front().endpoints_only);
+  EXPECT_EQ(steps.front().target,
+      config.motion_sequences.at("cup_left_to_right").steps.front().right_target);
+  EXPECT_TRUE(steps.front().strict_objects.empty());
+  EXPECT_TRUE(steps.back().strict_objects.empty());
+  const auto & old_home = config.motion_sequences.at("cup_right_return").steps.back();
+  EXPECT_EQ(steps.back().target, old_home.target);
+  EXPECT_EQ(steps.back().tolerance, old_home.tolerance);
+  EXPECT_EQ(steps.back().timeout, old_home.timeout);
+  EXPECT_TRUE(cup_back_return_error(config, true).empty());
+}
+
+TEST(CupBackReturnConfig, RejectsIncompleteRoutesAndAllowsTheEmptySwitch) {
+  const auto config = taught_handover_config();
+  auto invalid = config;
+  invalid.smooth_motion = false;
+  EXPECT_FALSE(cup_back_return_error(invalid, true).empty());
+  EXPECT_FALSE(cup_back_return_error(config, false).empty());
+  invalid = config;
+  invalid.cup_back_return_sequence = "cup_right_return";
+  EXPECT_FALSE(cup_back_return_error(invalid, true).empty());
+  invalid = config;
+  auto & release = invalid.motion_sequences.at("cup_right_to_left_release").steps;
+  std::swap(release[0], release[1]);
+  EXPECT_FALSE(cup_back_return_error(invalid, true).empty());
+  invalid = config;
+  auto & route = invalid.motion_sequences.at(config.cup_back_return_sequence).steps;
+  route.back().strict_objects = {"demo_place_cup"}; // Optional on the home step only.
+  EXPECT_TRUE(cup_back_return_error(invalid, true).empty());
+  route.front().strict_objects = {"demo_place_cup"};
+  EXPECT_FALSE(cup_back_return_error(invalid, true).empty());
+  invalid = config;
+  invalid.motion_sequences.at(config.cup_back_return_sequence).steps[0].exit_along_line = false;
+  EXPECT_FALSE(cup_back_return_error(invalid, true).empty());
+  invalid = taught_handover_config({rclcpp::Parameter("cup_back_return_sequence", "")});
+  invalid.motion_sequences.erase(config.cup_back_return_sequence);
+  EXPECT_TRUE(cup_back_return_error(invalid, false).empty());
+}
+
 TEST(PlanningConfig, CandidateCountIsBoundedAndReadOnly) {
   auto defaults = std::make_shared<rclcpp::Node>("planning_config_default", planning_config_options());
   EXPECT_EQ(load_test_config(*defaults).ompl_planning_attempts, 3);
@@ -1499,6 +1544,90 @@ protected:
   std::unique_ptr<TrajectoryExecutor> executor;
 };
 
+moveit_msgs::msg::AttachedCollisionObject attached_test_cup(double radius, double y) {
+  moveit_msgs::msg::AttachedCollisionObject cup;
+  cup.link_name = "left_joint1_link";
+  cup.object.id = "demo_place_cup";
+  cup.object.header.frame_id = cup.link_name;
+  cup.object.operation = cup.object.ADD;
+  cup.object.pose.orientation.w = 1;
+  shape_msgs::msg::SolidPrimitive sphere;
+  sphere.type = sphere.SPHERE;
+  sphere.dimensions = {radius};
+  geometry_msgs::msg::Pose pose;
+  pose.position.y = y;
+  pose.orientation.w = 1;
+  cup.object.primitives = {sphere};
+  cup.object.primitive_poses = {pose};
+  cup.touch_links = {cup.link_name};
+  return cup;
+}
+
+std::vector<Step> cup_back_side_steps() {
+  auto steps = side_steps(.15, .35);
+  steps.front().name = "cup_exit";
+  steps.front().endpoints_only = steps.front().exit_along_line = true;
+  steps.back().strict_objects = {"demo_place_cup"};
+  return steps;
+}
+
+TEST_F(SideFixture, CupExitNeedsFreshMeasuredProgressWithinTrackingTolerance) {
+  begin();
+  auto steps = cup_back_side_steps();
+  steps.back().strict_objects.clear();
+  auto_gripper = false;
+  ASSERT_TRUE(start_side(steps));
+  ASSERT_TRUE(side_sent());
+  ASSERT_FALSE(executor->side_passed_step("cup_exit"));
+  const auto & path = joint_goals.front().trajectory;
+  const auto waypoint = std::find_if(path.points.begin(), path.points.end(), [](const auto & point) {
+    return std::abs(point.positions.front() - .15) < 1e-7;
+  });
+  ASSERT_NE(waypoint, path.points.end());
+  const auto started = Clock::now();
+  ASSERT_TRUE(until([&] {
+    return elapsed(started) > rclcpp::Duration(waypoint->time_from_start).seconds() + .05;
+  }, 3., tick()));
+  positions["right_joint0"] = .10;
+  refresh();
+  EXPECT_FALSE(executor->side_passed_step("cup_exit"));
+  positions["right_joint0"] = .21;
+  positions["right_joint1"] = .08;
+  refresh();
+  EXPECT_FALSE(executor->side_passed_step("cup_exit"));
+  positions["right_joint1"] = 0;
+  refresh();
+  EXPECT_TRUE(executor->side_passed_step("cup_exit"));
+  EXPECT_FALSE(executor->side_at_goal());
+}
+
+TEST_F(SideFixture, StrictHomeRejectsCupContactAllowedDuringTheExit) {
+  config.arms.at("left").tcp = "left_joint1_link";
+  begin(true);
+  scene_response.robot_state.attached_collision_objects = {attached_test_cup(.3, .55)};
+  auto & acm = scene_response.allowed_collision_matrix;
+  acm.entry_names = {"demo_place_cup", "right_joint0_link"};
+  acm.entry_values.resize(2);
+  acm.entry_values[0].enabled = {false, true};
+  acm.entry_values[1].enabled = {true, false};
+  const auto strict = cup_back_side_steps();
+  auto allowed = strict;
+  allowed.back().strict_objects.clear();
+  ASSERT_TRUE(start_side(allowed));
+  ASSERT_TRUE(until([&] { return side_state() != ExecutionState::Running; }, 3., tick()));
+  ASSERT_EQ(side_state(), ExecutionState::Succeeded) << executor->side_result().detail;
+  EXPECT_TRUE(executor->side_at_goal());
+  positions["right_joint0"] = 0;
+  refresh();
+  EXPECT_FALSE(executor->side_at_goal());
+  ASSERT_TRUE(start_side(strict));
+  ASSERT_TRUE(until([&] { return side_state() != ExecutionState::Running; }, 3., tick()));
+  EXPECT_EQ(side_state(), ExecutionState::Failed);
+  EXPECT_TRUE(executor->side_result().retryable_before_motion);
+  EXPECT_NE(executor->side_result().detail.find("demo_place_cup"), std::string::npos);
+  EXPECT_EQ(joint_goals.size(), 1u);
+}
+
 class PreparedSideFixture : public SideFixture {
 protected:
   void SetUp() override {
@@ -1633,6 +1762,37 @@ TEST_F(PreparedSideFixture, CancelDiscardsPendingPreparationWithoutSendingAGoal)
   ASSERT_TRUE(start_side(steps));
   ASSERT_TRUE(side_sent());
   EXPECT_EQ(joint_goals.size(), 1u);
+}
+
+TEST_F(PreparedSideFixture, ReusesStrictCupBackPathWhileTheLeftAttachmentMatches) {
+  config.arms.at("left").tcp = "left_joint1_link";
+  const auto strict = cup_back_side_steps();
+  scene_response.robot_state.attached_collision_objects = {attached_test_cup(.03, .55)};
+  positions["right_gripper"] = release.target.front();
+  refresh();
+  ASSERT_TRUE(executor->prepare_side_ahead(strict, release));
+  ASSERT_TRUE(logged("Side prepared ahead right ready"));
+  EXPECT_TRUE(joint_goals.empty());
+  ASSERT_TRUE(start_side(strict));
+  ASSERT_TRUE(side_sent());
+  EXPECT_TRUE(logged("Side prepared ahead right used"));
+}
+
+TEST_F(PreparedSideFixture, DiscardsStrictCupBackPathWhenTheAttachmentDisappears) {
+  config.arms.at("left").tcp = "left_joint1_link";
+  const auto strict = cup_back_side_steps();
+  scene_response.robot_state.attached_collision_objects = {attached_test_cup(.03, .55)};
+  positions["right_gripper"] = release.target.front();
+  refresh();
+  ASSERT_TRUE(executor->prepare_side_ahead(strict, release));
+  ASSERT_TRUE(logged("Side prepared ahead right ready"));
+  scene_response.robot_state.attached_collision_objects.clear();
+  ASSERT_TRUE(start_side(strict));
+  ASSERT_TRUE(until([&] { return side_state() != ExecutionState::Running; }, 3., tick()));
+  EXPECT_EQ(side_state(), ExecutionState::Failed);
+  EXPECT_TRUE(executor->side_result().retryable_before_motion);
+  EXPECT_TRUE(logged("Side prepared ahead right discarded: planning scene changed"));
+  EXPECT_TRUE(joint_goals.empty());
 }
 
 TEST_F(SideFixture, SideSendsOnlyArmJointsToItsControllerWithoutMoveGroup) {

@@ -7,6 +7,7 @@ void TaskManager::setup_cup_servers() {
   cup_estimate_publisher_ = node_.create_publisher<geometry_msgs::msg::PoseStamped>(
       "~/cup_estimate", rclcpp::QoS(1).transient_local());
   for (const auto & module : cup_motions_) {
+    if (module.action_name == "/handover_cup_back") module.motion.set_side_callbacks(side_callbacks());
     cup_servers_.push_back(make_cup_server(module.action_name, module.motion));
   }
 }
@@ -19,13 +20,14 @@ rclcpp_action::Server<TaskManager::ApproachAction>::SharedPtr TaskManager::make_
       [this, &module, name](
           const rclcpp_action::GoalUUID &, std::shared_ptr<const ApproachAction::Goal> request) {
         std::string reason;
+        const bool handover_back = name == "/handover_cup_back" && request->arm == "right";
         if (demo_busy() || side_blocks_cup(name, request->arm) || shutdown_requested_ ||
             goal_start_pending_ || active_goal_handle_ || cup_goal_ ||
             motion_.running() || cup_motion_blocked() ||
             !module.is_ready_to_start(request->arm, request->cup_id, reason, request->execute) ||
             (request->execute && demo_independent_return_ &&
-                ((name == "/handover_cup_back" && request->arm == "right") ||
-                 (name == "/place_cup" && request->arm == "left")) && !b2_return_ready(reason))) {
+                (handover_back || (name == "/place_cup" && request->arm == "left")) &&
+                !b2_return_ready(reason, handover_back ? &module : nullptr))) {
           RCLCPP_WARN(node_.get_logger(),
               "Rejected cup approach: %s",
               reason.empty() ? "Task manager busy/shutting down" : reason.c_str());
@@ -36,12 +38,14 @@ rclcpp_action::Server<TaskManager::ApproachAction>::SharedPtr TaskManager::make_
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
       [this, &module](const std::shared_ptr<ApproachGoalHandle> handle) {
-        if (handle != cup_goal_ || !module.running()) {
+        const bool running = module.running();
+        const bool back_return = module.side_return_started() && side_active();
+        if (handle != cup_goal_ || (!running && !back_return)) {
           return rclcpp_action::CancelResponse::REJECT;
         }
         module.cancel();
         cancel_head();
-        if (cup_side_) cancel_side_return();
+        if (cup_side_ || (!running && back_return)) cancel_side_return();
         return rclcpp_action::CancelResponse::ACCEPT;
       },
       [this, &module, name](const std::shared_ptr<ApproachGoalHandle> handle) {
@@ -50,13 +54,14 @@ rclcpp_action::Server<TaskManager::ApproachAction>::SharedPtr TaskManager::make_
         std::string reason;
         const bool place_return = name == "/place_cup" && request->arm == "left" &&
                                   request->execute && demo_independent_return_;
+        const bool handover_back = name == "/handover_cup_back" && request->arm == "right";
         const bool approach_return = name == "/approach_cup" && request->execute && side_ &&
                                      demo_independent_return_;
         if (shutdown_requested_ ||
             !module.is_ready_to_start(request->arm, request->cup_id, reason, request->execute) ||
             (request->execute && demo_independent_return_ &&
-                (place_return || (name == "/handover_cup_back" && request->arm == "right")) &&
-                !b2_return_ready(reason))) {
+                (place_return || handover_back) &&
+                !b2_return_ready(reason, handover_back ? &module : nullptr))) {
           auto result = std::make_shared<ApproachAction::Result>();
           result->error_code = "NOT_READY";
           result->message = reason.empty() ? "Shutting down" : reason;
@@ -79,7 +84,7 @@ rclcpp_action::Server<TaskManager::ApproachAction>::SharedPtr TaskManager::make_
           return;
         }
         // start() only prepares the cup module; its first tick sends the first arm movement.
-        if (place_return && !start_side_return(reason, place_return_sequence_)) {
+        if (place_return && !start_place_return(reason)) {
           module.cancel();
           auto result = std::make_shared<ApproachAction::Result>();
           result->error_code = "SIDE_BEFORE_MOTION";
@@ -112,14 +117,27 @@ void TaskManager::publish_cup_target() {
 }
 
 void TaskManager::tick_cup_action() {
-  if (cup_side_ && side_failure_ && !side_stage_stop_sent_) {
+  const bool back_before_motion = active_cup_motion_->side_return_started() && side_failure_ &&
+                                  side_failure_->before_motion && active_cup_motion_->running();
+  if ((cup_side_ || active_cup_motion_->side_return_started()) && side_failure_ &&
+      !back_before_motion && !side_stage_stop_sent_) {
     side_stage_stop_sent_ = true; // The cup action stops; its result reports the side failure.
     active_cup_motion_->cancel();
   }
   active_cup_motion_->tick();
-  const auto & outcome = active_cup_motion_->result();
-  context_.set_task(outcome.state, cup_goal_->get_goal()->arm, outcome.code, outcome.detail);
-  if (active_cup_motion_->running()) {
+  watch_side();
+  auto outcome = active_cup_motion_->result();
+  const bool back_return = active_cup_motion_->side_return_started();
+  const bool stopping = cup_goal_->is_canceling() || shutdown_requested_;
+  const bool wait_for_home = back_return && side_active() &&
+                             (outcome.sequence_completed || stopping);
+  if (wait_for_home && !active_cup_motion_->running()) {
+    context_.set_phase("WAIT_RIGHT_RETURN", outcome.last_completed_step);
+    outcome.state = stopping ? "CANCELLING" : "RUNNING";
+    outcome.detail = "Waiting for the right arm return";
+  }
+  if (active_cup_motion_->running() || wait_for_home) {
+    context_.set_task(outcome.state, cup_goal_->get_goal()->arm, outcome.code, outcome.detail);
     if (elapsed(last_publish_) >= .2) {
       auto feedback = std::make_shared<ApproachAction::Feedback>();
       feedback->phase = context_.snapshot().phase;
@@ -130,6 +148,22 @@ void TaskManager::tick_cup_action() {
     }
     return;
   }
+  const bool side_failed = (cup_side_ || back_return) && side_failure_;
+  if (side_failed) {
+    outcome.sequence_completed = false;
+    outcome.state = side_failure_->code == "STOP_UNCONFIRMED" ? "FAULT" : "FAILED";
+    outcome.code = side_failure_->code;
+    outcome.detail = side_failure_->detail;
+    side_failure_.reset();
+  } else if (back_return && stopping) {
+    outcome.sequence_completed = false;
+    outcome.state = "CANCELLED";
+    outcome.code = "CANCELLED";
+    outcome.detail = "Right arm return stopped";
+  } else if (back_return && outcome.sequence_completed) {
+    context_.set_phase("CUP_HANDOVER_COMPLETE", outcome.last_completed_step);
+  }
+  context_.set_task(outcome.state, cup_goal_->get_goal()->arm, outcome.code, outcome.detail);
   auto result = std::make_shared<ApproachAction::Result>();
   result->success = outcome.sequence_completed;
   result->reached_observation_pose = active_cup_motion_->at_observation_pose();
@@ -137,13 +171,6 @@ void TaskManager::tick_cup_action() {
   result->estimated_cup_pose = active_cup_motion_->estimated_cup_pose();
   result->error_code = outcome.code;
   result->message = outcome.detail;
-  const bool side_failed = cup_side_ && side_failure_;
-  if (side_failed) {
-    result->success = false;
-    result->error_code = side_failure_->code;
-    result->message = side_failure_->detail;
-    side_failure_.reset();
-  }
   cup_side_ = false;
   const bool refined = active_cup_motion_ == demo_cup_module("/refine_cup") &&
                        cup_goal_->get_goal()->execute && !cup_goal_->is_canceling() &&
