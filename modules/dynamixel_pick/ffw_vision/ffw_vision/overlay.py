@@ -82,12 +82,16 @@ def draw_seg_objects(image, objects, plane_found):
     """Top face (known size projected from the plane, see seg_detector.face_corners), its center
     and '#number score' (the number of the info panel row): green = usable, orange = ambiguous."""
     out = image.copy()
+    height, width = out.shape[:2]
     for i, obj in enumerate(objects, 1):
+        if not (0 <= obj.u < width and 0 <= obj.v < height):
+            continue  # center off the image or not finite: cv2 may reject it
         color = AMBIGUOUS_COLOR if obj.ambiguous else VALID_COLOR
         if obj.face_corners is not None:
             cv2.polylines(out, [obj.face_corners], True, color, 1, cv2.LINE_AA)
             corners = obj.face_corners.reshape(-1, 2)
-            at = (int(corners[:, 0].max()) + 3, int(corners[:, 1].min()) + 8)
+            at = (int(np.clip(int(corners[:, 0].max()) + 3, 0, width)),
+                  int(np.clip(int(corners[:, 1].min()) + 8, 0, height)))
         else:
             draw_box(out, (obj.u, obj.v, obj.length, obj.width, obj.angle), color)
             at = (round(obj.u) + 6, round(obj.v) - 6)
