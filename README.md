@@ -157,6 +157,33 @@ bash docker/container.sh start
 bash docker/container.sh enter
 ```
 
+| 하고 싶은 것 | 명령 |
+| --- | --- |
+| 켜기 | `bash docker/container.sh start` |
+| 들어가기 | `bash docker/container.sh enter` |
+| 끄기 | `bash docker/container.sh stop` |
+| 이미지를 새로 빌드하고 컨테이너 다시 만들기 | `bash docker/container.sh rebuild` |
+
+- `start`는 컨테이너가 있으면 그대로 켜고, 없을 때만 빌드합니다. 그래서 `stop` → `start`, 재부팅 뒤에도 컨테이너 안 파일이 유지됩니다.
+- 소스를 바꿔도 `start`만으로는 이미지에 반영되지 않습니다. 실행 중인 컨테이너에는 위의 `docker cp` 방식을 씁니다.
+- `rebuild`, `docker compose down`, `--force-recreate`는 컨테이너를 다시 만들어 안의 자료(`/root/bags`, `/root/demo_runs`, TensorRT 엔진 등)가 사라집니다. 먼저 백업합니다.
+- 다른 컨테이너와 compose 프로젝트 이름(`docker`)이 같으므로 `--remove-orphans`는 쓰지 않습니다.
+
+### rmw_zenoh_cpp 0.2.11
+
+기본 이미지(`robotis/ai-worker:2.2.7`)의 rmw_zenoh_cpp 0.2.10은 깨우는 신호를 잃어 move_group이 멈출 수 있어
+([ros2/rmw_zenoh#1032](https://github.com/ros2/rmw_zenoh/issues/1032)), `docker/Dockerfile`이 `robotis/ai-worker:2.3.0`의 0.2.11 라이브러리 두 개
+(`librmw_zenoh_cpp.so`, `libzenohc.so`)를 넣습니다. `LD_LIBRARY_PATH` 설정은 필요 없습니다.
+2026-12-03에 실행 중이던 컨테이너에는 같은 파일을 직접 설치했습니다. Dockerfile로 이미지를 빌드하는 것은 아직 시험하지 않았습니다.
+
+- 확인 (0.2.11이면 `f5ca0160...`, 0.2.10이면 `340590d7...`): `md5sum /opt/ros/jazzy/lib/librmw_zenoh_cpp.so`
+- 파일만 바꿨으므로 `dpkg -l`에는 0.2.10으로 나옵니다. 컨테이너에서 `apt upgrade`를 하면 덮일 수 있으니 아래로 고정합니다.
+
+```bash
+# 컨테이너 안
+apt-mark hold ros-jazzy-rmw-zenoh-cpp ros-jazzy-zenoh-cpp-vendor
+```
+
 컨테이너 기본 통신은 `ROS_DOMAIN_ID=30`, `RMW_IMPLEMENTATION=rmw_zenoh_cpp`입니다.
 ARM 빌드에서는 필요하면 `DEMO_BASE_IMAGE=robotis/ai-worker:2.2.8`을 지정합니다.
 Jetson에서 TensorRT를 사용할 때 컨테이너에 NVIDIA GPU runtime이 제공되어야 합니다.
