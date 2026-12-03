@@ -44,6 +44,10 @@ int main(int argc, char ** argv) {
       }
     }
     const auto approach_config = demo_1f::load_approach_config(*node, speeds);
+    if (const auto error = demo_1f::handover_return_error(config, approach_config.independent_return);
+        !error.empty()) {
+      throw std::invalid_argument("handover_return_sequence: " + error);
+    }
     if (approach_config.independent_return) {
       const auto error = demo_1f::independent_return_error(config, approach_config);
       if (!config.smooth_motion || !error.empty()) {

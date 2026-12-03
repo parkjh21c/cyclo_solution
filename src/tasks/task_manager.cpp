@@ -213,6 +213,28 @@ bool TaskManager::side_blocks_cup(const std::string & name, const std::string & 
   return !one_arm || arm == "both" || arm == side_->active_arm();
 }
 
+bool TaskManager::start_handover(
+    const std::string & direction, std::string & reason, bool prepare_only) {
+  return motion_.start(direction, reason, prepare_only, {
+      [this](const std::string & sequence, const Step & release) {
+        if (side_) side_->prepare_sequence(sequence, release);
+      },
+      [this](const std::string & sequence, std::string & reason) {
+        return start_side_return(reason, sequence);
+      },
+      [this]() {
+        watch_side(); // The main executor can also finish the side in this tick.
+        const auto outcome = side_->result();
+        if (outcome.retryable_before_motion && side_failure_ && side_failure_->before_motion) {
+          side_failure_.reset();
+        }
+        return outcome;
+      },
+      [this]() { cancel_side_return(); },
+      [this]() { if (side_) side_->discard_prepared(); },
+  });
+}
+
 rclcpp_action::Server<TaskManager::Action>::SharedPtr TaskManager::make_handover_server(
     const std::string & action_name, bool prepare_only) {
   return rclcpp_action::create_server<Action>(
@@ -237,10 +259,13 @@ rclcpp_action::Server<TaskManager::Action>::SharedPtr TaskManager::make_handover
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
       [this](const std::shared_ptr<GoalHandle> handle) {
-        if (handle != active_goal_handle_ || !motion_.running()) {
+        const bool side_running =
+            (motion_.side_return_started() || handover_fallback_return_started_) && side_active();
+        if (handle != active_goal_handle_ || (!motion_.running() && !side_running)) {
           return rclcpp_action::CancelResponse::REJECT;
         }
         motion_.cancel();
+        if (side_running) cancel_side_return();
         cancel_head();
         return rclcpp_action::CancelResponse::ACCEPT;
       },
@@ -248,7 +273,7 @@ rclcpp_action::Server<TaskManager::Action>::SharedPtr TaskManager::make_handover
         goal_start_pending_ = false;
         std::string reason;
         if (shutdown_requested_ ||
-            !motion_.start(handle->get_goal()->direction, reason, prepare_only)) {
+            !start_handover(handle->get_goal()->direction, reason, prepare_only)) {
           auto result = std::make_shared<Action::Result>();
           result->error_code = "NOT_READY";
           result->message = reason.empty() ? "Shutting down" : reason;
@@ -257,6 +282,7 @@ rclcpp_action::Server<TaskManager::Action>::SharedPtr TaskManager::make_handover
         }
         command_head("HANDOVER");
         demo_resumable_ = false; // Manual motions invalidate a saved automatic checkpoint.
+        handover_fallback_return_started_ = false;
         active_goal_handle_ = handle;
         context_.set_task("RUNNING", handle->get_goal()->direction);
         RCLCPP_INFO(node_.get_logger(), "Starting %s", handle->get_goal()->direction.c_str());
@@ -319,30 +345,7 @@ void TaskManager::tick() {
   } else {
     motion_.tick();
   }
-  if (active_goal_handle_) {
-    const auto & outcome = motion_.result();
-    context_.set_task(
-        outcome.state, active_goal_handle_->get_goal()->direction, outcome.code, outcome.detail);
-    if (!motion_.running()) {
-      auto result = std::make_shared<Action::Result>();
-      result->sequence_completed = outcome.sequence_completed;
-      result->handover_confirmed = outcome.handover_confirmed;
-      result->error_code = outcome.code;
-      result->message = outcome.detail;
-      result->last_completed_step = outcome.last_completed_step;
-      if (active_goal_handle_->is_canceling()) {
-        active_goal_handle_->canceled(result);
-      } else if (outcome.sequence_completed) {
-        active_goal_handle_->succeed(result);
-      } else {
-        active_goal_handle_->abort(result);
-      }
-      RCLCPP_INFO(
-          node_.get_logger(), "Handover %s: %s", outcome.state.c_str(), outcome.detail.c_str());
-      active_goal_handle_.reset();
-      publish_status();
-    }
-  }
+  if (active_goal_handle_) tick_handover_action();
   if (elapsed(last_publish_) >= 0.2) {
     publish_status();
     if (active_goal_handle_) {
@@ -356,6 +359,67 @@ void TaskManager::tick() {
     }
     last_publish_ = Clock::now();
   }
+}
+
+void TaskManager::tick_handover_action() {
+  watch_side();
+  auto outcome = motion_.result();
+  const auto direction = active_goal_handle_->get_goal()->direction;
+  const bool cancelling = active_goal_handle_->is_canceling();
+  const bool stopping = cancelling || shutdown_requested_;
+  bool owns_side = motion_.side_return_started() || handover_fallback_return_started_;
+  if (motion_.running()) {
+    context_.set_task(outcome.state, direction, outcome.code, outcome.detail);
+    return;
+  }
+  if (outcome.sequence_completed && motion_.continuous_return_enabled() && !owns_side &&
+      !stopping) {
+    std::string reason;
+    owns_side = handover_fallback_return_started_ = start_side_return(reason);
+    if (!owns_side) {
+      outcome.sequence_completed = false;
+      outcome.state = "FAILED";
+      outcome.code = "SIDE_BEFORE_MOTION";
+      outcome.detail = reason;
+    }
+  }
+  if (owns_side && side_active() && (outcome.sequence_completed || stopping)) {
+    context_.set_phase("WAIT_RIGHT_RETURN", outcome.last_completed_step);
+    context_.set_task(stopping ? "CANCELLING" : "RUNNING", direction,
+        {}, "Waiting for the right arm return");
+    return;
+  }
+  if (owns_side && side_failure_) {
+    outcome.sequence_completed = false;
+    outcome.state = side_failure_->code == "STOP_UNCONFIRMED" ? "FAULT" : "FAILED";
+    outcome.code = side_failure_->code;
+    outcome.detail = side_failure_->detail;
+    side_failure_.reset();
+  } else if (stopping && (owns_side ||
+                            (motion_.continuous_return_enabled() && outcome.sequence_completed))) {
+    outcome.sequence_completed = false;
+    outcome.state = "CANCELLED";
+    outcome.code = "CANCELLED";
+    outcome.detail = owns_side ? "Right arm return stopped" : "Stopped before right arm return";
+  }
+  if (outcome.sequence_completed) context_.set_phase("COMPLETE", outcome.last_completed_step);
+  context_.set_task(outcome.state, direction, outcome.code, outcome.detail);
+  auto result = std::make_shared<Action::Result>();
+  result->sequence_completed = outcome.sequence_completed;
+  result->handover_confirmed = outcome.handover_confirmed;
+  result->error_code = outcome.code;
+  result->message = outcome.detail;
+  result->last_completed_step = outcome.last_completed_step;
+  if (cancelling) {
+    active_goal_handle_->canceled(result);
+  } else if (outcome.sequence_completed) {
+    active_goal_handle_->succeed(result);
+  } else {
+    active_goal_handle_->abort(result);
+  }
+  RCLCPP_INFO(node_.get_logger(), "Handover %s: %s", outcome.state.c_str(), outcome.detail.c_str());
+  active_goal_handle_.reset();
+  publish_status();
 }
 
 void TaskManager::publish_status() {

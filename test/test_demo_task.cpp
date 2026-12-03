@@ -19,6 +19,7 @@ public:
   static std::string detail(const TaskManager & manager) { return manager.demo_detail_; }
   static double side_seconds(const TaskManager & manager) { return manager.side_return_seconds_; }
   static double left_seconds(const TaskManager & manager) { return manager.left_return_seconds_; }
+  static bool side_failed(const TaskManager & manager) { return manager.side_failure_.has_value(); }
   static void feedback(TaskManager & manager, const Request & request,
       ffw_vision_msgs::action::PickDynamixel::Feedback::ConstSharedPtr feedback) {
     manager.on_pick_feedback(request, feedback);
@@ -49,6 +50,7 @@ public:
   ExecutionResult state;
   std::string rejected_step;
   bool stall = false;
+  std::function<void()> on_tick;
   bool ready(const MotionSequence &, std::string &) const override { return true; }
   bool start(const Step & step) override {
     executed.push_back(step.name);
@@ -60,6 +62,7 @@ public:
     return true;
   }
   void tick() override {
+    if (on_tick) on_tick();
     if (!stall && state.state == ExecutionState::Running)
       state.state = ExecutionState::Succeeded;
   }
@@ -108,9 +111,12 @@ public:
   int left_starts = 0;
   std::string active = "right";
   std::vector<std::string> order; // Sequence of every start, in order.
+  std::vector<Step> releases;
+  int discards = 0;
   ExecutionResult state;
   std::string sequence_arm(const std::string & sequence) const override {
-    if (sequence.empty() || sequence == "cup_right_return") return "right";
+    if (sequence.empty() || sequence == "cup_right_return" ||
+        sequence == "handover_right_return") return "right";
     return sequence == "left_return" || sequence == "place_left_return" ? "left" : std::string();
   }
   bool start_sequence(const std::string & sequence, std::string & reason) override {
@@ -129,6 +135,12 @@ public:
     return true;
   }
   std::string active_arm() const override { return active; }
+  bool prepare_sequence(const std::string & sequence, const Step & release) override {
+    if (sequence_arm(sequence).empty()) return false;
+    releases.push_back(release);
+    return true;
+  }
+  void discard_prepared() override { ++discards; }
   bool start(std::string & reason) override { return start_right("right_return", reason); }
   bool start_right(const std::string & sequence, std::string & reason) {
     ++starts;
@@ -2355,6 +2367,279 @@ TEST_F(DemoTest, ApproachStartsTheSideReturnAndRefineDoesNotWaitForIt) {
   refine->stall = false;
   auto result = client->async_get_result(goal); wait(result);
   EXPECT_TRUE(result.get().result->success);
+}
+
+class ContinuousHandoverTest : public DemoTest {
+protected:
+  void SetUp() override {
+    DemoTest::SetUp();
+    config.smooth_motion = true;
+    config.handover_return_sequence = "handover_right_return";
+    auto & handover = config.motion_sequences.at("right_to_left");
+    Step face{"face_each_other", "dual_joint"};
+    face.left_target = {.1};
+    face.right_target = {-.1};
+    Step release{"giver_release", "gripper", "right", {0.0}};
+    Step fallback = face;
+    fallback.name = "retreat_together";
+    fallback.left_target = {.2};
+    fallback.right_target = {-.2};
+    handover.steps = {face, release, fallback};
+    auto reverse = handover;
+    reverse.direction = "left_to_right";
+    reverse.steps[1].arm = "left";
+    config.motion_sequences.emplace(reverse.direction, reverse);
+    Step right{"right_retreat", "joint", "right", fallback.right_target};
+    right.endpoints_only = right.exit_along_line = true;
+    Step home{"giver_home", "joint", "right", {0.0}};
+    config.motion_sequences.emplace(config.handover_return_sequence,
+        MotionSequence{config.handover_return_sequence, "right", "left", {right, home}});
+    Step left{"left_retreat", "joint", "left", fallback.left_target};
+    config.motion_sequences.emplace("handover_left_retreat",
+        MotionSequence{"handover_left_retreat", "right", "left", {left}});
+    manual = rclcpp_action::create_client<action::Handover>(node, "/handover");
+    ASSERT_TRUE(manual->wait_for_action_server(2s));
+    side.stall = true;
+  }
+
+  bool until(const std::function<bool()> & condition) {
+    const auto started = Clock::now();
+    while (!condition() && elapsed(started) < 3.) pump();
+    return condition();
+  }
+
+  bool ran(const std::string & name) const {
+    return std::find(executor.executed.begin(), executor.executed.end(), name) != executor.executed.end();
+  }
+
+  bool left_finished() {
+    return until([&] { return handover->result().sequence_completed; });
+  }
+
+  auto send_handover(const std::string & direction = "right_to_left") {
+    action::Handover::Goal goal;
+    goal.direction = direction;
+    auto accepted = manual->async_send_goal(goal);
+    wait(accepted);
+    return accepted.get();
+  }
+
+  rclcpp_action::Client<action::Handover>::SharedPtr manual;
+};
+
+TEST_F(ContinuousHandoverTest, WaitsForRightGoalBeforeLeftAndBothArmsBeforeStandaloneSuccess) {
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  auto result = manual->async_get_result(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 1; }));
+  ASSERT_EQ(side.releases.size(), 1u);
+  EXPECT_EQ(side.releases.front().target, std::vector<double>{0.0});
+  EXPECT_EQ(handover->result().last_completed_step, "giver_release");
+  for (int i = 0; i < 20; ++i) pump();
+  EXPECT_FALSE(ran("left_retreat"));
+  EXPECT_FALSE(ran("retreat_together"));
+  side.state.motion_sent = side.state.goal_response_pending = true;
+  for (int i = 0; i < 20; ++i) pump();
+  EXPECT_FALSE(ran("left_retreat"));
+  side.state.goal_response_pending = false;
+  ASSERT_TRUE(left_finished());
+  EXPECT_TRUE(ran("left_retreat"));
+  EXPECT_EQ(result.wait_for(0s), std::future_status::timeout);
+  side.state.state = ExecutionState::Succeeded;
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_TRUE(result.get().result->sequence_completed);
+  EXPECT_EQ(side.starts, 1);
+}
+
+TEST_F(ContinuousHandoverTest, ApproachDoesNotRestartTheRunningOrCompletedReturn) {
+  for (bool arrived : {false, true}) {
+    SCOPED_TRACE(arrived);
+    const int starts = side.starts;
+    side.stall = true;
+    refine->stall = true;
+    const auto approaches = approach->runs;
+    auto goal = send();
+    ASSERT_TRUE(goal);
+    ASSERT_TRUE(until([&] { return side.starts > starts; }));
+    side.state.motion_sent = true;
+    if (arrived) side.state.state = ExecutionState::Succeeded;
+    ASSERT_TRUE(until([&] { return approach->runs > approaches; }));
+    EXPECT_EQ(side.starts, starts + 1);
+    EXPECT_EQ(side.state.state, arrived ? ExecutionState::Succeeded : ExecutionState::Running);
+    EXPECT_EQ(side.order.back(), "handover_right_return");
+    side.stall = refine->stall = false;
+    auto result = client->async_get_result(goal);
+    wait(result);
+    ASSERT_TRUE(result.get().result->success);
+    cell_picks = 0;
+  }
+}
+
+TEST_F(ContinuousHandoverTest, FallbackConsumesABeforeMotionFailureDuringTheMainTick) {
+  bool failed_once = false;
+  executor.on_tick = [&] {
+    if (!failed_once && side.starts == 1) {
+      failed_once = true;
+      side.fail(true);
+      side.stall = false;
+    }
+  };
+  auto goal = send();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return approach->runs == 1; }));
+  EXPECT_TRUE(ran("retreat_together"));
+  EXPECT_FALSE(ran("left_retreat"));
+  EXPECT_EQ(side.order, (std::vector<std::string>{"handover_right_return", "right_return"}));
+  EXPECT_FALSE(TaskManagerTestAccess::side_failed(*manager));
+  auto result = client->async_get_result(goal);
+  wait(result);
+  EXPECT_TRUE(result.get().result->success) << result.get().result->message;
+}
+
+TEST_F(ContinuousHandoverTest, RejectedRightGoalFallsBackBeforeEitherRetreatStarts) {
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 1; }));
+  side.state.motion_sent = side.state.goal_response_pending = true;
+  pump();
+  side.fail(true);
+  side.state.motion_sent = true;
+  auto result = manual->async_get_result(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 2; }));
+  EXPECT_EQ(side.order.back(), "right_return");
+  EXPECT_EQ(result.wait_for(0s), std::future_status::timeout);
+  side.state.state = ExecutionState::Succeeded;
+  wait(result);
+  EXPECT_TRUE(result.get().result->sequence_completed);
+  EXPECT_TRUE(ran("retreat_together"));
+  EXPECT_FALSE(ran("left_retreat"));
+  EXPECT_FALSE(TaskManagerTestAccess::side_failed(*manager));
+}
+
+TEST_F(ContinuousHandoverTest, LeftRetreatFailureLeavesTheRightReturnRunning) {
+  executor.rejected_step = "left_retreat";
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 1; }));
+  side.state.motion_sent = true;
+  auto result = manual->async_get_result(goal);
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(result.get().result->error_code, "EXECUTION_FAILED");
+  EXPECT_EQ(side.state.state, ExecutionState::Running);
+  EXPECT_EQ(side.cancels, 0);
+}
+
+TEST_F(ContinuousHandoverTest, RightFailureAfterSendingAbortsStandaloneHandover) {
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 1; }));
+  side.state.motion_sent = true;
+  ASSERT_TRUE(left_finished());
+  side.fail(false);
+  auto result = manual->async_get_result(goal);
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(result.get().result->error_code, "SIDE_ARM_FAILED");
+  EXPECT_FALSE(result.get().result->sequence_completed);
+  EXPECT_FALSE(ran("retreat_together"));
+}
+
+TEST_F(ContinuousHandoverTest, StandaloneCancelAfterLeftRetreatWaitsForTheRightStop) {
+  side.cancel_stalls = true;
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 1; }));
+  side.state.motion_sent = true;
+  ASSERT_TRUE(left_finished());
+  auto result = manual->async_get_result(goal);
+  auto cancel = manual->async_cancel_goal(goal);
+  wait(cancel);
+  ASSERT_EQ(cancel.get()->goals_canceling.size(), 1u);
+  EXPECT_EQ(side.cancels, 1);
+  EXPECT_EQ(result.wait_for(0s), std::future_status::timeout);
+  side.state.state = ExecutionState::Cancelled;
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_FALSE(result.get().result->sequence_completed);
+}
+
+TEST_F(ContinuousHandoverTest, CancelDuringReleaseDiscardsPreparationWithoutStartingEitherRetreat) {
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return !side.releases.empty(); }));
+  executor.stall = true;
+  auto cancel = manual->async_cancel_goal(goal);
+  wait(cancel);
+  auto result = manual->async_get_result(goal);
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_EQ(side.discards, 1);
+  EXPECT_EQ(side.starts, 0);
+  EXPECT_FALSE(ran("retreat_together"));
+  EXPECT_FALSE(ran("left_retreat"));
+}
+
+TEST_F(ContinuousHandoverTest, TimesOutBeforeDispatchAndFallsBack) {
+  config.planning_time = .04;
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  auto result = manual->async_get_result(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 2; }));
+  side.state.state = ExecutionState::Succeeded;
+  wait(result);
+  EXPECT_TRUE(result.get().result->sequence_completed);
+  EXPECT_EQ(side.cancels, 1);
+  EXPECT_TRUE(ran("retreat_together"));
+  EXPECT_FALSE(ran("left_retreat"));
+}
+
+TEST_F(ContinuousHandoverTest, TimesOutOnAnUnansweredGoalAndStopsWithoutFallback) {
+  config.planning_time = .08;
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  ASSERT_TRUE(until([&] { return side.starts == 1; }));
+  side.state.motion_sent = side.state.goal_response_pending = true;
+  auto result = manual->async_get_result(goal);
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(result.get().result->error_code, "SIDE_ARM_FAILED");
+  EXPECT_EQ(side.cancels, 1);
+  EXPECT_FALSE(ran("retreat_together"));
+  EXPECT_FALSE(ran("left_retreat"));
+}
+
+TEST_F(ContinuousHandoverTest, ReverseAndDisabledHandoverKeepTheCoordinatedRetreat) {
+  auto reverse = send_handover("left_to_right");
+  ASSERT_TRUE(reverse);
+  auto reversed = manual->async_get_result(reverse);
+  wait(reversed);
+  EXPECT_TRUE(reversed.get().result->sequence_completed);
+  EXPECT_TRUE(ran("retreat_together"));
+  executor.executed.clear();
+  config.handover_return_sequence.clear();
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  auto result = manual->async_get_result(goal);
+  wait(result);
+  EXPECT_TRUE(result.get().result->sequence_completed);
+  EXPECT_TRUE(ran("retreat_together"));
+  EXPECT_EQ(side.starts, 0);
+  EXPECT_TRUE(side.releases.empty());
+}
+
+TEST_F(ContinuousHandoverTest, PrepareHandoverOnlyMovesToTheFacePose) {
+  manual = rclcpp_action::create_client<action::Handover>(node, "/prepare_handover");
+  ASSERT_TRUE(manual->wait_for_action_server(2s));
+  auto goal = send_handover();
+  ASSERT_TRUE(goal);
+  auto result = manual->async_get_result(goal);
+  wait(result);
+  EXPECT_TRUE(result.get().result->sequence_completed);
+  EXPECT_EQ(executor.executed, std::vector<std::string>{"face_each_other"});
+  EXPECT_TRUE(side.releases.empty());
+  EXPECT_EQ(side.starts, 0);
 }
 
 TEST_F(DemoTest, PickWaitsForTheSideReturnAndStartsWhenItArrives) {

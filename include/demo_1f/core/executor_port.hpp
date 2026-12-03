@@ -46,6 +46,9 @@ public:
     return false;
   }
 
+  virtual bool prepare_side_ahead(const std::vector<Step> &, const Step &) { return false; }
+  virtual void discard_prepared_side() {}
+
   virtual void tick_side() {}
 
   virtual void cancel_side(

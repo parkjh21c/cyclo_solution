@@ -29,6 +29,12 @@ handover_demo:
         right_return:
           giver_home_via: {velocity: 0.49, acceleration: 0.49} # 4/d/l giver_home_via.
           giver_home: {velocity: 0.49, acceleration: 0.49} # 4/d/l giver_home.
+        handover_right_return:
+          right_retreat: {velocity: 0.56, acceleration: 0.56}
+          giver_home_via: {velocity: 0.49, acceleration: 0.49}
+          giver_home: {velocity: 0.49, acceleration: 0.49}
+        handover_left_retreat:
+          left_retreat: {velocity: 0.56, acceleration: 0.56}
         left_return:
           left_home_via: {velocity: 0.35, acceleration: 0.35} # 5/d/l left_home_via.
           left_home: {velocity: 0.35, acceleration: 0.35} # 5/d/l left_home.

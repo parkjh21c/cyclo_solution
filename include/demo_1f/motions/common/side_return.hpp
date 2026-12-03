@@ -9,6 +9,8 @@ public:
   SideReturn(const Config & robot, std::string sequence, ExecutorPort & executor);
   bool start(std::string & reason) override;
   bool start_sequence(const std::string & sequence, std::string & reason) override;
+  bool prepare_sequence(const std::string & sequence, const Step & release) override;
+  void discard_prepared() override;
   void tick() override;
   void cancel() override;
   ExecutionResult result() const override;

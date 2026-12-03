@@ -229,6 +229,54 @@ std::string validate_motion_sequence(const MotionSequence & sequence, const Conf
   return {};
 }
 
+namespace {
+std::string handover_line_error(const MotionSequence & sequence) {
+  const auto & steps = sequence.steps;
+  for (auto step = steps.begin(); step != steps.end(); ++step) {
+    if (!step->exit_along_line) continue;
+    const auto next = step + 1;
+    if (step->type != "joint" || next == steps.end() || next->type != "joint" ||
+        next->arm != step->arm) {
+      return step->name + ": exit_along_line requires two adjacent joint steps of the same arm";
+    }
+  }
+  return {};
+}
+} // namespace
+
+std::string handover_return_error(const Config & config, bool independent_return) {
+  const auto & name = config.handover_return_sequence;
+  if (name.empty()) return {};
+  if (name != "handover_right_return") return "expected handover_right_return";
+  if (!config.smooth_motion || !independent_return) {
+    return "requires smooth_motion and demo.independent_return";
+  }
+  const auto check = [&](const std::string & key, const std::string & arm) -> std::string {
+    const auto found = config.motion_sequences.find(key);
+    if (found == config.motion_sequences.end()) return key + " is not loaded";
+    const auto & sequence = found->second;
+    auto error = sequence.validation_error;
+    if (error.empty()) error = validate_motion_sequence(sequence, config);
+    if (error.empty()) error = handover_line_error(sequence);
+    if (!error.empty()) return key + ": " + error;
+    if (!std::all_of(sequence.steps.begin(), sequence.steps.end(), [&](const Step & step) {
+          return step.type == "joint" && step.arm == arm;
+        })) {
+      return key + " requires " + arm + "-arm joint steps";
+    }
+    if (arm == "right" && !sequence.steps.front().exit_along_line) {
+      return key + " requires exit_along_line on its first step";
+    }
+    if (arm == "left" &&
+        (sequence.steps.size() != 1 || sequence.steps.front().name != "left_retreat")) {
+      return key + " requires one left_retreat step";
+    }
+    return {};
+  };
+  auto error = check(name, "right");
+  return error.empty() ? check("handover_left_retreat", "left") : error;
+}
+
 Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   Config c;
   rcl_interfaces::msg::ParameterDescriptor descriptor;
@@ -310,6 +358,7 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   c.require_tcp_tf = node.declare_parameter<bool>("require_tcp_tf", true, descriptor);
   c.tf_spin_thread = node.declare_parameter<bool>("tf_spin_thread", c.tf_spin_thread, descriptor);
   c.smooth_motion = node.declare_parameter<bool>("smooth_motion", c.smooth_motion, descriptor);
+  c.handover_return_sequence = text("handover_return_sequence", c.handover_return_sequence);
   c.path_simplification_tolerance =
       number("path_simplification_tolerance", c.path_simplification_tolerance);
   c.trajectory_sample_period = number("trajectory_sample_period", c.trajectory_sample_period);
@@ -375,7 +424,7 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
            "cup_left_to_right_continuous",
            "cup_right_to_left", "cup_right_to_left_grasp",
            "cup_right_to_left_release", "right_return", "cup_right_return", "left_return",
-           "place_left_return"}) {
+           "place_left_return", "handover_right_return", "handover_left_retreat"}) {
     MotionSequence sequence;
     sequence.direction = direction;
     const bool from_left = direction.find("left_to_right") != std::string::npos;
@@ -429,9 +478,15 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
       step.joint_line = node.declare_parameter<bool>(q + "joint_line", false, descriptor);
       step.joint_line_replan =
           node.declare_parameter<bool>(q + "joint_line_replan", false, descriptor);
+      step.exit_along_line = node.declare_parameter<bool>(q + "exit_along_line", false, descriptor);
+      if (step.exit_along_line && direction != "handover_right_return") {
+        throw std::invalid_argument(q + "exit_along_line is only supported in handover_right_return");
+      }
+      step.endpoints_only = step.exit_along_line;
       sequence.steps.push_back(step);
     }
     sequence.validation_error = validate_motion_sequence(sequence, c);
+    if (sequence.validation_error.empty()) sequence.validation_error = handover_line_error(sequence);
     c.motion_sequences.emplace(direction, sequence);
   }
   return c;

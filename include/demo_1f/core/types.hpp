@@ -36,6 +36,7 @@ struct ExecutionResult {
   std::string last_completed_step;
   bool retryable_before_motion{false};
   bool motion_sent{false}; // The side or stored path was dispatched and motion is possible.
+  bool goal_response_pending{false}; // The side controller may still reject the sent goal.
 };
 
 struct MotionLimits {
@@ -167,6 +168,7 @@ struct Config {
   bool require_tcp_tf{true};
   bool tf_spin_thread{false}; // True: TF received on tf2_ros's own thread, not the node executor.
   bool smooth_motion{false};
+  std::string handover_return_sequence;
   double path_simplification_tolerance{0.002};
   double trajectory_sample_period{0.01};
   double continuous_start_tolerance{0.01};

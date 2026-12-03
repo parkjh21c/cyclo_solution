@@ -7,6 +7,7 @@
 #include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
+#include <rcl_interfaces/msg/log.hpp>
 #include <sstream>
 #include <shape_msgs/msg/solid_primitive.hpp>
 #include <tf2/LinearMath/Quaternion.h>
@@ -47,6 +48,77 @@ void add_planning_overrides(rclcpp::NodeOptions & options,
   auto values = options.parameter_overrides();
   values.insert(values.end(), parameters.begin(), parameters.end());
   options.parameter_overrides(values);
+}
+
+Config taught_handover_config(const std::vector<rclcpp::Parameter> & overrides = {}) {
+  auto options = planning_config_options();
+  options.use_global_arguments(false).arguments(
+      {"--ros-args", "--params-file", DEMO_CONFIG_DIR "/handover.yaml"});
+  add_planning_overrides(options, overrides);
+  rclcpp::Node node("handover_demo", options);
+  return load_test_config(node);
+}
+
+TEST(HandoverReturnConfig, LoadsStraightExitAndValidatesStartupSwitch) {
+  auto config = taught_handover_config();
+  ASSERT_EQ(config.handover_return_sequence, "handover_right_return");
+  const auto & right = config.motion_sequences.at(config.handover_return_sequence).steps;
+  const auto & left = config.motion_sequences.at("handover_left_retreat").steps;
+  const auto & retreat = config.motion_sequences.at("right_to_left").steps.back();
+  const auto & original = config.motion_sequences.at("right_return").steps;
+  ASSERT_EQ(right.size(), 3u);
+  ASSERT_EQ(left.size(), 1u);
+  EXPECT_EQ(right.front().target, retreat.right_target);
+  EXPECT_EQ(left.front().target, retreat.left_target);
+  EXPECT_TRUE(right.front().exit_along_line);
+  EXPECT_TRUE(right.front().endpoints_only);
+  EXPECT_FALSE(right[1].exit_along_line);
+  EXPECT_FALSE(right[1].endpoints_only);
+  for (size_t i = 0; i < original.size(); ++i) {
+    if (i > 0) EXPECT_EQ(right[i + 1].target, original[i].target); // The via is its own.
+    EXPECT_EQ(right[i + 1].tolerance, original[i].tolerance);
+    EXPECT_EQ(right[i + 1].timeout, original[i].timeout);
+    EXPECT_TRUE(right[i + 1].fallback_pipeline.empty());
+  }
+  EXPECT_TRUE(handover_return_error(config, true).empty());
+  EXPECT_FALSE(handover_return_error(config, false).empty());
+  auto invalid = config;
+  invalid.motion_sequences.erase("handover_left_retreat");
+  EXPECT_FALSE(handover_return_error(invalid, true).empty());
+  invalid = config;
+  invalid.motion_sequences.at(config.handover_return_sequence).steps.front().exit_along_line = false;
+  EXPECT_FALSE(handover_return_error(invalid, true).empty());
+  invalid = config;
+  for (auto & step : invalid.motion_sequences.at(config.handover_return_sequence).steps) {
+    step.arm = "left";
+  }
+  EXPECT_FALSE(handover_return_error(invalid, true).empty());
+  config.smooth_motion = false;
+  EXPECT_FALSE(handover_return_error(config, true).empty());
+  config.handover_return_sequence.clear();
+  EXPECT_TRUE(handover_return_error(config, false).empty());
+  rclcpp::Node defaults("handover_default", planning_config_options());
+  EXPECT_TRUE(load_test_config(defaults).handover_return_sequence.empty());
+}
+
+TEST(HandoverReturnConfig, RejectsExitFlagOutsideSameArmJointPair) {
+  const std::string name = "handover_right_return";
+  const auto key = "motion_sequences." + name + ".";
+  const auto expect_rejected = [&](const std::string & sequence,
+                                   const std::vector<rclcpp::Parameter> & overrides) {
+    const auto config = taught_handover_config(overrides);
+    const auto & error = config.motion_sequences.at(sequence).validation_error;
+    EXPECT_NE(error.find("exit_along_line"), std::string::npos) << error;
+  };
+  expect_rejected(name, {rclcpp::Parameter(key + "giver_home.exit_along_line", true)});
+  expect_rejected(name, {rclcpp::Parameter(key + "giver_home_via.arm", "left")});
+  expect_rejected(name, {rclcpp::Parameter(key + "right_retreat.type", "gripper"),
+      rclcpp::Parameter(key + "right_retreat.target", std::vector<double>{0.0})});
+  expect_rejected(name, {rclcpp::Parameter(key + "giver_home_via.type", "gripper"),
+      rclcpp::Parameter(key + "giver_home_via.target", std::vector<double>{0.0})});
+  EXPECT_THROW(taught_handover_config({
+      rclcpp::Parameter("motion_sequences.right_return.giver_home_via.exit_along_line", true)}),
+      std::invalid_argument);
 }
 
 TEST(PlanningConfig, CandidateCountIsBoundedAndReadOnly) {
@@ -1426,6 +1498,142 @@ protected:
 
   std::unique_ptr<TrajectoryExecutor> executor;
 };
+
+class PreparedSideFixture : public SideFixture {
+protected:
+  void SetUp() override {
+    SideFixture::SetUp();
+    log_sub = mock->create_subscription<rcl_interfaces::msg::Log>("/rosout", rclcpp::QoS(100),
+        [this](rcl_interfaces::msg::Log::ConstSharedPtr message) {
+          if (message->name == node->get_name()) logs.push_back(message->msg);
+        });
+    begin();
+    ASSERT_TRUE(until([&] { return log_sub->get_publisher_count() > 0; }));
+    release = config.motion_sequences.at("right_to_left").steps[3];
+  }
+
+  bool logged(const std::string & text) {
+    return until([&] {
+      return std::any_of(logs.begin(), logs.end(), [&](const std::string & line) {
+        return line.find(text) != std::string::npos;
+      });
+    }, 2., tick());
+  }
+
+  void prepare() {
+    const auto goals = joint_goals.size();
+    ASSERT_TRUE(executor->prepare_side_ahead(steps, release));
+    ASSERT_TRUE(logged("Side prepared ahead right ready"));
+    EXPECT_EQ(joint_goals.size(), goals);
+  }
+
+  void expect_live_path(const std::string & reason, double start = 0.) {
+    ASSERT_TRUE(side_sent());
+    ASSERT_EQ(joint_goals.size(), 1u);
+    EXPECT_NEAR(joint_goals.front().trajectory.points.front().positions.front(), start, 1e-9);
+    EXPECT_TRUE(logged("Side prepared ahead right discarded: " + reason));
+  }
+
+  const std::vector<Step> steps = side_steps(.2, .3);
+  Step release;
+  rclcpp::Subscription<rcl_interfaces::msg::Log>::SharedPtr log_sub;
+  std::vector<std::string> logs;
+};
+
+TEST_F(PreparedSideFixture, UsesMatchingPathPreparedWhileTheSameGripperIsRunning) {
+  auto_gripper = false;
+  ASSERT_TRUE(executor->start(release));
+  ASSERT_TRUE(side_sent());
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  EXPECT_FALSE(executor->side_result().motion_sent);
+  EXPECT_TRUE(move_goals.empty());
+  ASSERT_EQ(joint_goals.size(), 1u);
+  EXPECT_EQ(positions.at("right_gripper"), .2);
+  auto_gripper = true;
+  ASSERT_TRUE(until([&] { return executor->result().state == ExecutionState::Succeeded; }, 2., tick()));
+  EXPECT_NEAR(positions.at("right_gripper"), release.target.front(), 1e-9);
+  ASSERT_TRUE(start_side(steps));
+  ASSERT_TRUE(until([&] { return joint_goals.size() == 2; }, 2., tick()));
+  EXPECT_TRUE(logged("Side prepared ahead right used"));
+}
+
+TEST_F(PreparedSideFixture, ChangedStartUsesTheMeasuredJointPosition) {
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  positions["right_gripper"] = release.target.front();
+  positions["right_joint0"] = .05;
+  refresh();
+  ASSERT_TRUE(start_side(steps));
+  expect_live_path("start differs: right_joint0", .05);
+}
+
+TEST_F(PreparedSideFixture, HeldOtherGripperMayCreepWithinItsTolerance) {
+  config.held_gripper_start_tolerance = .05;
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  positions["right_gripper"] = release.target.front();
+  positions["left_gripper"] += .03;
+  refresh();
+  ASSERT_TRUE(start_side(steps));
+  ASSERT_TRUE(side_sent());
+  EXPECT_TRUE(logged("Side prepared ahead right used"));
+}
+
+TEST_F(PreparedSideFixture, HeldOtherGripperBeyondItsToleranceRebuildsTheSidePath) {
+  config.held_gripper_start_tolerance = .05;
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  positions["right_gripper"] = release.target.front();
+  positions["left_gripper"] += .08;
+  refresh();
+  ASSERT_TRUE(start_side(steps));
+  expect_live_path("start differs: left_gripper");
+}
+
+TEST_F(PreparedSideFixture, OwnGripperKeepsTheArmTolerance) {
+  config.held_gripper_start_tolerance = .05;
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  positions["right_gripper"] = release.target.front() + .03;
+  refresh();
+  ASSERT_TRUE(start_side(steps));
+  expect_live_path("start differs: right_gripper");
+}
+
+TEST_F(PreparedSideFixture, ChangedSceneRebuildsTheSidePath) {
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  positions["right_gripper"] = release.target.front();
+  refresh();
+  scene_response.allowed_collision_matrix.default_entry_names = {"far_box"};
+  scene_response.allowed_collision_matrix.default_entry_values = {true};
+  ASSERT_TRUE(start_side(steps));
+  expect_live_path("planning scene changed");
+}
+
+TEST_F(PreparedSideFixture, DifferentStepsRebuildTheSidePath) {
+  ASSERT_NO_FATAL_FAILURE(prepare());
+  positions["right_gripper"] = release.target.front();
+  refresh();
+  ASSERT_TRUE(start_side(side_steps(.2, .35)));
+  expect_live_path("different steps");
+  EXPECT_NEAR(joint_goals.front().trajectory.points.back().positions.front(), .35, 1e-9);
+}
+
+TEST_F(PreparedSideFixture, StartsLiveWhenTheAheadSceneResponseIsPending) {
+  positions["right_gripper"] = release.target.front();
+  refresh();
+  ASSERT_TRUE(executor->prepare_side_ahead(steps, release));
+  ASSERT_TRUE(executor->start_side(steps));
+  expect_live_path("preparation not finished");
+}
+
+TEST_F(PreparedSideFixture, CancelDiscardsPendingPreparationWithoutSendingAGoal) {
+  ASSERT_TRUE(executor->prepare_side_ahead(steps, release));
+  executor->cancel_side();
+  ASSERT_TRUE(logged("Side prepared ahead right discarded: cancelled"));
+  EXPECT_TRUE(joint_goals.empty());
+  positions["right_gripper"] = release.target.front();
+  refresh();
+  ASSERT_TRUE(start_side(steps));
+  ASSERT_TRUE(side_sent());
+  EXPECT_EQ(joint_goals.size(), 1u);
+}
 
 TEST_F(SideFixture, SideSendsOnlyArmJointsToItsControllerWithoutMoveGroup) {
   begin();

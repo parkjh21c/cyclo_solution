@@ -10,8 +10,10 @@ bool unfinished(const std::future<SmoothPath> & future) {
   return future.valid() && future.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
 }
 
+} // namespace
+
 // Every field that shapes a joint-line path or its checks.
-bool same_step(const Step & a, const Step & b) {
+bool TrajectoryExecutor::same_step(const Step & a, const Step & b) {
   return a.name == b.name && a.type == b.type && a.arm == b.arm && a.target == b.target &&
          a.left_target == b.left_target && a.right_target == b.right_target &&
          a.gripper_target == b.gripper_target && a.velocity_scale == b.velocity_scale &&
@@ -25,6 +27,7 @@ bool same_step(const Step & a, const Step & b) {
          a.tcp_drop_tolerance == b.tcp_drop_tolerance && a.point_path == b.point_path;
 }
 
+namespace {
 void put(std::string & out, double value) {
   char text[32];
   std::snprintf(text, sizeof(text), "%.6f,", value);

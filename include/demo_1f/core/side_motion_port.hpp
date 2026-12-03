@@ -17,6 +17,8 @@ public:
     reason = "Side port cannot run " + sequence;
     return false;
   }
+  virtual bool prepare_sequence(const std::string &, const Step &) { return false; }
+  virtual void discard_prepared() {}
   virtual std::string active_arm() const { return arm(); } // Arm of the last started sequence.
   // Arm of a configured sequence ("" = the default one); empty when unknown.
   virtual std::string sequence_arm(const std::string & sequence) const {

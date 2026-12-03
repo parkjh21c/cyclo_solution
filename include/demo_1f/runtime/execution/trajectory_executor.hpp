@@ -33,6 +33,8 @@ public:
   ExecutionResult result() const override;
   // Side: one arm's joint steps sent straight to its controller beside the main operation.
   bool start_side(const std::vector<Step> & steps) override;
+  bool prepare_side_ahead(const std::vector<Step> & steps, const Step & release) override;
+  void discard_prepared_side() override;
   void tick_side() override;
   void cancel_side(
       const std::string & code = "CANCELLED", const std::string & reason = "Cancelled") override;
@@ -92,6 +94,7 @@ private:
     ExecutionResult result{ExecutionState::Running, {}, {}};
     TimePoint started{Clock::now()}, cancelling{}, sent_at{};
     bool sent{false};        // A goal reached the controller client: the arm may move.
+    bool goal_response_pending{false};
     bool rejected{false};    // The controller rejected the goal: nothing moved.
     bool action_terminal{false}, action_success{false};
     bool cancel_requested{false}, main_notified{false};
@@ -100,6 +103,7 @@ private:
     std::future<SidePlan> preparation;
     TimePoint preparation_started{};
     std::map<std::string, double> preparation_positions;
+    std::string scene_fingerprint;
     SmoothPath path;
     bool path_ready{false};
     std::function<void()> cancel_action;
@@ -216,6 +220,7 @@ private:
   std::map<std::string, double> expected_start(const Operation & op) const;
   // World objects, ACM and attached objects; robot joint values are left out.
   static std::string scene_fingerprint(const moveit_msgs::msg::PlanningScene & scene);
+  static bool same_step(const Step & a, const Step & b);
   void collect_prepared(); // Stores the finished ahead preparation's outcome.
   void drop_prepared(const std::string & reason); // Logs and retires prepared_.
   // The finished ahead operation for these steps at the current pose (null: none; why says).
@@ -234,8 +239,18 @@ private:
   bool side_live() const;
   bool side_blocks(const Step & step, std::string & reason) const;
   bool refuse_for_side(const Step & step); // True: a SIDE_ARM_BUSY operation was recorded.
+  std::string side_steps_error(const std::vector<Step> & steps) const;
   void prepare_side(const std::shared_ptr<SideOperation> & side,
-      const moveit_msgs::msg::PlanningScene & scene);
+      const moveit_msgs::msg::PlanningScene & scene, const Snapshot & snapshot, bool check_pairs);
+  void drop_prepared_side(const std::string & reason);
+  void collect_prepared_side();
+  std::shared_ptr<SideOperation> take_prepared_side(const std::vector<Step> & steps,
+      const Snapshot & snapshot);
+  bool side_start_matches(const SideOperation & ahead, const Snapshot & snapshot,
+      std::string & reason) const;
+  bool use_prepared_side(const std::shared_ptr<SideOperation> & side,
+      const std::shared_ptr<SideOperation> & ahead, const moveit_msgs::msg::PlanningScene & scene,
+      const Snapshot & snapshot);
   void send_side(const std::shared_ptr<SideOperation> & side);
   bool settled_side(const std::shared_ptr<SideOperation> & side, bool check_target);
   void couple_side();
@@ -255,6 +270,7 @@ private:
   std::shared_ptr<Operation> prepared_; // prepare_sequence(); never sent, apart from operation_.
   std::vector<std::shared_ptr<Operation>> retired_operations_;
   std::shared_ptr<SideOperation> side_;
+  std::shared_ptr<SideOperation> prepared_side_;
   std::vector<std::shared_ptr<SideOperation>> retired_sides_;
 };
 } // namespace demo_1f

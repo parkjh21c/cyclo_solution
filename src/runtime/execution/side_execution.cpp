@@ -72,7 +72,166 @@ ExecutionResult TrajectoryExecutor::side_result() const {
   outcome.retryable_before_motion =
       outcome.state == ExecutionState::Failed && (!side_->sent || side_->rejected);
   outcome.motion_sent = side_->sent;
+  outcome.goal_response_pending = side_->goal_response_pending;
   return outcome;
+}
+
+std::string TrajectoryExecutor::side_steps_error(const std::vector<Step> & steps) const {
+  if (steps.empty()) return "No side steps";
+  const auto & arm = steps.front().arm;
+  for (const auto & step : steps) {
+    if (step.type != "joint" || step.arm != arm || !config_.arms.count(arm) ||
+        step.target.size() != config_.arms.at(arm).joints.size()) {
+      return "Side operation takes one arm's joint steps only";
+    }
+  }
+  MotionSequence sequence;
+  sequence.steps = steps;
+  return validate_motion_sequence(sequence, config_);
+}
+
+bool TrajectoryExecutor::prepare_side_ahead(const std::vector<Step> & steps, const Step & release) {
+  drop_prepared_side("replaced by a new preparation");
+  auto reason = side_steps_error(steps);
+  if (reason.empty() && (release.type != "gripper" || release.arm != steps.front().arm ||
+                            release.target.size() != 1 || !std::isfinite(release.target.front()))) {
+    reason = "expected a gripper release for the side arm";
+  }
+  if (reason.empty() && (!config_.smooth_motion || !robot_model_ ||
+                          !scene_client_->service_is_ready())) {
+    reason = "smoothed motion or planning scene unavailable";
+  }
+  if (reason.empty()) context_.ready(reason);
+  if (!reason.empty()) {
+    RCLCPP_INFO(node_.get_logger(), "Side prepared ahead not started: %s", reason.c_str());
+    return false;
+  }
+  auto ahead = std::make_shared<SideOperation>();
+  ahead->steps = steps;
+  ahead->arm = steps.front().arm;
+  auto snapshot = context_.snapshot();
+  const auto & gripper = config_.arms.at(ahead->arm).gripper_joint;
+  snapshot.joints.at(gripper).position = release.target.front();
+  for (const auto & [name, arm] : config_.arms) {
+    (void)name;
+    for (const auto & joint : arm.joints) {
+      ahead->preparation_positions[joint] = snapshot.joints.at(joint).position;
+    }
+    ahead->preparation_positions[arm.gripper_joint] =
+        snapshot.joints.at(arm.gripper_joint).position;
+  }
+  prepared_side_ = ahead;
+  auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
+  request->components.components = 1023;
+  try {
+    scene_client_->async_send_request(request,
+        [this, ahead, snapshot = std::move(snapshot)](
+            rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedFuture future) {
+          if (prepared_side_ != ahead) return;
+          try {
+            const auto & scene = future.get()->scene;
+            ahead->scene_fingerprint = scene_fingerprint(scene);
+            prepare_side(ahead, scene, snapshot, false);
+          } catch (const std::exception & error) {
+            drop_prepared_side(std::string("preparation failed: ") + error.what());
+          }
+        });
+  } catch (const std::exception & error) {
+    drop_prepared_side(error.what());
+    return false;
+  }
+  return true;
+}
+
+void TrajectoryExecutor::discard_prepared_side() {
+  drop_prepared_side("discard requested");
+}
+
+void TrajectoryExecutor::drop_prepared_side(const std::string & reason) {
+  const auto ahead = std::move(prepared_side_);
+  if (!ahead) return;
+  RCLCPP_INFO(node_.get_logger(), "Side prepared ahead %s discarded: %s",
+      ahead->arm.c_str(), reason.c_str());
+  if (ahead->preparation.valid() &&
+      ahead->preparation.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    retired_sides_.push_back(ahead);
+  }
+}
+
+void TrajectoryExecutor::collect_prepared_side() {
+  const auto ahead = prepared_side_;
+  if (!ahead || !ahead->preparation.valid() ||
+      ahead->preparation.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    return;
+  }
+  try {
+    ahead->path = ahead->preparation.get().path;
+    ahead->path_ready = true;
+    RCLCPP_INFO(node_.get_logger(), "Side prepared ahead %s ready in %.3f s",
+        ahead->arm.c_str(), elapsed(ahead->preparation_started));
+  } catch (const std::exception & error) {
+    drop_prepared_side(std::string("preparation failed: ") + error.what());
+  }
+}
+
+bool TrajectoryExecutor::side_start_matches(const SideOperation & ahead, const Snapshot & snapshot,
+    std::string & reason) const {
+  for (const auto & [joint, position] : ahead.preparation_positions) {
+    const auto measured = snapshot.joints.find(joint);
+    // The other hand squeezes the cell and creeps, as in take_prepared().
+    const bool held = context_.is_gripper_joint(joint) &&
+        joint != config_.arms.at(ahead.arm).gripper_joint;
+    const double tolerance = held && config_.held_gripper_start_tolerance > 0
+                                 ? config_.held_gripper_start_tolerance
+                                 : config_.continuous_start_tolerance;
+    if (measured == snapshot.joints.end() ||
+        std::abs(measured->second.position - position) > tolerance) {
+      reason = "start differs: " + joint;
+      return false;
+    }
+  }
+  return true;
+}
+
+std::shared_ptr<TrajectoryExecutor::SideOperation> TrajectoryExecutor::take_prepared_side(
+    const std::vector<Step> & steps, const Snapshot & snapshot) {
+  collect_prepared_side();
+  const auto ahead = prepared_side_;
+  if (!ahead) return nullptr;
+  std::string reason;
+  if (steps.size() != ahead->steps.size() ||
+      !std::equal(steps.begin(), steps.end(), ahead->steps.begin(), same_step)) {
+    reason = "different steps";
+  } else if (!ahead->path_ready) {
+    reason = "preparation not finished";
+  } else if (side_start_matches(*ahead, snapshot, reason)) {
+    prepared_side_.reset();
+    return ahead;
+  }
+  drop_prepared_side(reason);
+  return nullptr;
+}
+
+bool TrajectoryExecutor::use_prepared_side(const std::shared_ptr<SideOperation> & side,
+    const std::shared_ptr<SideOperation> & ahead, const moveit_msgs::msg::PlanningScene & scene,
+    const Snapshot & snapshot) {
+  if (!ahead) return false;
+  std::string reason;
+  if (operation_ && operation_->result.state == ExecutionState::Running) {
+    reason = "main motion requires a fresh pair check";
+  } else if (scene_fingerprint(scene) != ahead->scene_fingerprint) {
+    reason = "planning scene changed";
+  } else if (side_start_matches(*ahead, snapshot, reason)) {
+    std::promise<SidePlan> ready;
+    ready.set_value({std::move(ahead->path), {}});
+    side->preparation = ready.get_future();
+    side->preparation_started = side->started;
+    RCLCPP_INFO(node_.get_logger(), "Side prepared ahead %s used", side->arm.c_str());
+    return true;
+  }
+  RCLCPP_INFO(node_.get_logger(), "Side prepared ahead %s discarded: %s",
+      side->arm.c_str(), reason.c_str());
+  return false;
 }
 
 bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
@@ -80,6 +239,7 @@ bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
                    side_->result.state == ExecutionState::StopUnconfirmed)) {
     RCLCPP_WARN(node_.get_logger(), "Side start refused: %s side operation is %s",
         side_->arm.c_str(), to_string(side_->result.state));
+    drop_prepared_side("side slot is busy or stop unconfirmed");
     return false;
   }
   auto side = std::make_shared<SideOperation>();
@@ -92,22 +252,14 @@ bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
   }
   side_ = side;
   const auto refuse = [&](const std::string & code, const std::string & detail) {
+    drop_prepared_side(detail);
     side->result = {ExecutionState::Failed, code, detail};
     RCLCPP_WARN(node_.get_logger(), "Side %s not started: %s: %s", side->arm.c_str(),
         code.c_str(), detail.c_str());
     publish_state();
     return false;
   };
-  MotionSequence sequence;
-  sequence.steps = steps;
-  std::string reason = validate_motion_sequence(sequence, config_);
-  if (steps.empty()) reason = "No side steps";
-  for (const auto & step : steps) {
-    if (step.type != "joint" || step.arm != side->arm || !config_.arms.count(step.arm) ||
-        step.target.size() != config_.arms.at(step.arm).joints.size()) {
-      reason = "Side operation takes one arm's joint steps only";
-    }
-  }
+  std::string reason = side_steps_error(steps);
   if (!reason.empty()) return refuse("INVALID_COMMAND", reason);
   const auto & arm = config_.arms.at(side->arm);
   if (!config_.smooth_motion || !robot_model_ || !scene_client_->service_is_ready() ||
@@ -146,6 +298,7 @@ bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
   }
   side->result.phase = steps.front().name;
   if (home) {
+    drop_prepared_side("already at " + last.name);
     side->result = {ExecutionState::Succeeded, {}, "Already at " + last.name};
     side->result.last_completed_step = last.name;
     RCLCPP_INFO(node_.get_logger(), "Side %s already at %s; nothing sent", side->arm.c_str(),
@@ -156,15 +309,24 @@ bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
   if (op && op->result.state == ExecutionState::Running) op->side_linked = true;
   auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
   request->components.components = 1023;
-  scene_client_->async_send_request(request,
-      [this, side](rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedFuture future) {
-        if (side_ != side || side->result.state != ExecutionState::Running) return;
-        try {
-          prepare_side(side, future.get()->scene);
-        } catch (const std::exception & error) {
-          side->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
-        }
-      });
+  const auto ahead = take_prepared_side(steps, snapshot);
+  try {
+    scene_client_->async_send_request(request,
+        [this, side, ahead](rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedFuture future) {
+          if (side_ != side || side->result.state != ExecutionState::Running) return;
+          try {
+            const auto & scene = future.get()->scene;
+            const auto current = context_.snapshot();
+            if (!use_prepared_side(side, ahead, scene, current)) {
+              prepare_side(side, scene, current, true);
+            }
+          } catch (const std::exception & error) {
+            side->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
+          }
+        });
+  } catch (const std::exception & error) {
+    return refuse("SCENE_UNAVAILABLE", error.what());
+  }
   RCLCPP_INFO(node_.get_logger(), "Side %s started: %zu step(s) to %s", side->arm.c_str(),
       steps.size(), last.name.c_str());
   publish_state();
@@ -172,15 +334,14 @@ bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
 }
 
 void TrajectoryExecutor::prepare_side(
-    const std::shared_ptr<SideOperation> & side, const moveit_msgs::msg::PlanningScene & message) {
-  const auto snapshot = context_.snapshot();
+    const std::shared_ptr<SideOperation> & side, const moveit_msgs::msg::PlanningScene & message,
+    const Snapshot & snapshot, bool check_pairs) {
   const auto & arm = config_.arms.at(side->arm);
   // Straight joint-space segments from the measured pose through each target.
   std::vector<moveit_msgs::msg::RobotTrajectory> segments;
   std::vector<double> from;
   for (const auto & name : arm.joints) {
     from.push_back(snapshot.joints.at(name).position);
-    side->preparation_positions[name] = from.back();
   }
   for (const auto & step : side->steps) {
     moveit_msgs::msg::RobotTrajectory segment;
@@ -194,7 +355,7 @@ void TrajectoryExecutor::prepare_side(
   }
   // The main arm's dispatched path, conservatively whole, joins the pair check.
   trajectory_msgs::msg::JointTrajectory main_path;
-  if (operation_ && operation_->result.state == ExecutionState::Running) {
+  if (check_pairs && operation_ && operation_->result.state == ExecutionState::Running) {
     main_path = operation_->dispatched_path;
   }
   side->preparation_started = Clock::now();
@@ -258,6 +419,7 @@ void TrajectoryExecutor::send_side(const std::shared_ptr<SideOperation> & side) 
           if (handle) client->async_cancel_goal(handle);
           return;
         }
+        side->goal_response_pending = false;
         if (!handle) {
           side->rejected = side->action_terminal = true;
           if (!side->cancel_requested && side->result.state == ExecutionState::Running) {
@@ -285,6 +447,7 @@ void TrajectoryExecutor::send_side(const std::shared_ptr<SideOperation> & side) 
       };
   client->async_send_goal(goal, options);
   side->sent = true;
+  side->goal_response_pending = true;
   side->sent_at = Clock::now();
   side->result.phase = side->steps.back().name;
   RCLCPP_INFO(node_.get_logger(), "Side %s sent: %zu step(s), path %.2f rad, %zu points, %.1f s",
@@ -314,6 +477,7 @@ bool TrajectoryExecutor::settled_side(const std::shared_ptr<SideOperation> & sid
 }
 
 void TrajectoryExecutor::cancel_side(const std::string & code, const std::string & reason) {
+  drop_prepared_side("cancelled");
   const auto side = side_;
   if (!side || side->result.state != ExecutionState::Running) return;
   side->cancel_requested = true;
@@ -340,6 +504,7 @@ void TrajectoryExecutor::cancel_side(const std::string & code, const std::string
 
 void TrajectoryExecutor::tick_side() {
   collect_prepared(); // Here too: during the pick only the side return ticks this executor.
+  collect_prepared_side();
   for (auto it = retired_sides_.begin(); it != retired_sides_.end();) {
     if ((*it)->preparation.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       try {

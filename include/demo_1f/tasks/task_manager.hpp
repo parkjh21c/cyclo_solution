@@ -68,12 +68,15 @@ private:
   bool start_left_return(const std::string & sequence = "left_return");
   void cancel_side_return();
   void watch_side();
+  bool start_handover(const std::string & direction, std::string & reason, bool prepare_only = false);
+  void tick_handover_action();
   bool side_blocks_cup(const std::string & name, const std::string & arm) const;
   SideMotionPort * side_{nullptr};
   bool demo_independent_return_{true};
   std::string place_return_sequence_; // approach.place_return_sequence; empty: the port's default
   bool side_watching_{false}, side_cancel_requested_{false}, side_waiting_{false};
   bool side_stage_stop_sent_{false};
+  bool handover_fallback_return_started_{false};
   bool demo_prepare_deferred_{false}; // REFINE_CUP early pick waits for the side to arrive.
   bool cup_side_{false};              // The standalone cup action owns side failure and operator cancel handling.
   TimePoint side_started_at_{}, side_wait_started_{};

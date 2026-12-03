@@ -35,6 +35,16 @@ bool SideReturn::start_sequence(const std::string & sequence, std::string & reas
   return false;
 }
 
+bool SideReturn::prepare_sequence(const std::string & sequence, const Step & release) {
+  std::string reason;
+  const auto steps = this->steps(sequence, reason);
+  return !steps.empty() && executor_.prepare_side_ahead(steps, release);
+}
+
+void SideReturn::discard_prepared() {
+  executor_.discard_prepared_side();
+}
+
 void SideReturn::tick() {
   executor_.tick_side();
 }

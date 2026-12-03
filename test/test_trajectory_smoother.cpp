@@ -369,6 +369,35 @@ TEST_F(SmootherTest, ExitAlongLineOnAShortSegmentNeverBacksUp) {
   EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
 }
 
+TEST_F(SmootherTest, SideJointReturnRetreatStaysStraightAndBothWaypointsKeepMoving) {
+  first.name = "right_retreat";
+  first.type = second.type = "joint";
+  first.arm = second.arm = "right";
+  first.endpoints_only = first.exit_along_line = true;
+  second.name = "giver_home_via";
+  auto home = second;
+  home.name = "giver_home";
+  const std::vector<Step> steps{first, second, home};
+  const auto path = smooth_segments({segment({{0, 0}, {.2, .05}}),
+      segment({{.2, .05}, {.5, .3}}), segment({{.5, .3}, {.7, .4}})}, steps, config, model);
+  const auto & points = path.trajectory.joint_trajectory.points;
+  ASSERT_EQ(path.segment_end_times.size(), 3u);
+  size_t waypoints = 0;
+  for (size_t i = 1; i + 1 < points.size(); ++i) {
+    const auto & point = points[i];
+    EXPECT_GT(std::hypot(point.velocities[0], point.velocities[1]), 1e-8) << i;
+    const auto time = rclcpp::Duration(point.time_from_start).seconds();
+    if (time <= path.segment_end_times[0] + 1e-8) {
+      EXPECT_NEAR(point.positions[0] * .05 - point.positions[1] * .2, 0.0, 1e-6);
+    }
+    for (size_t step = 0; step < 2; ++step) {
+      if (std::abs(time - path.segment_end_times[step]) < 1e-8) ++waypoints;
+    }
+  }
+  EXPECT_EQ(waypoints, 2u);
+  EXPECT_NO_THROW(validate_smooth_path(path, steps, config, *scene));
+}
+
 TEST_F(SmootherTest, ExitAlongLineChangesNothingElse) {
   const auto same = [](const SmoothPath & a, const SmoothPath & b) {
     const auto & x = a.trajectory.joint_trajectory.points;

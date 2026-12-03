@@ -17,7 +17,6 @@ bool SequenceMotion::start(const MotionSequence & sequence, std::string & reason
     const std::string & detail) {
   if (!is_ready_to_start(sequence, reason)) return false;
   selected_sequence_ = sequence;
-  active_sequence_ = &selected_sequence_;
   result_ = {};
   result_.state = "RUNNING";
   result_.detail = detail;
@@ -101,28 +100,31 @@ void SequenceMotion::tick() {
       return;
     }
     step_index_ += active_step_count_;
-    result_.last_completed_step = active_sequence_->steps[step_index_ - 1].name;
+    const auto & completed = selected_sequence_.steps[step_index_ - 1];
+    result_.last_completed_step = completed.name;
     step_active_ = false;
     context_.set_phase("BETWEEN_STEPS", result_.last_completed_step);
+    step_completed(completed);
     // Yield to ROS callbacks before a potentially irreversible next step (e.g. release).
     return;
   }
-  if (step_index_ == active_sequence_->steps.size()) {
+  if (step_index_ == selected_sequence_.steps.size()) {
     result_.state = "SUCCEEDED";
     result_.sequence_completed = true;
     result_.handover_confirmed = false;
     context_.set_phase("COMPLETE", result_.last_completed_step);
     return;
   }
+  auto & step = selected_sequence_.steps[step_index_];
+  if (!before_step(step)) return;
   std::string reason;
   if (!context_.ready(reason)) {
     fail("ROBOT_STATE_INVALID", reason);
     return;
   }
-  const auto & step = active_sequence_->steps[step_index_];
   std::vector<Step> steps{step};
   while (steps.back().blend_with_next) {
-    steps.push_back(active_sequence_->steps[step_index_ + steps.size()]);
+    steps.push_back(selected_sequence_.steps[step_index_ + steps.size()]);
   }
   active_step_count_ = steps.size();
   context_.set_phase(step.name, result_.last_completed_step);
@@ -133,5 +135,6 @@ void SequenceMotion::tick() {
     return;
   }
   step_active_ = true;
+  step_started(step);
 }
 } // namespace demo_1f

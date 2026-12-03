@@ -31,6 +31,7 @@ handover_demo:
     gripper_stop_max_gap: 0.1
     gripper_goal_tolerance: 0.004
     smooth_motion: true
+    handover_return_sequence: handover_right_return  # "" restores the two-arm retreat.
     path_simplification_tolerance: 0.002
     trajectory_sample_period: 0.01
     continuous_start_tolerance: 0.01
@@ -296,6 +297,33 @@ handover_demo:
           - 0.0
           - 0.35
           - 0.0
+      handover_right_return:
+        steps: [right_retreat, giver_home_via, giver_home]
+        right_retreat:
+          type: joint
+          arm: giver
+          exit_along_line: true
+          timeout: 45.0
+          target: [-0.15602401, -0.65717678, 0.2256597, -1.50082468, -1.9681034, 1.43097349, 0.27834375]
+        giver_home_via:
+          type: joint
+          arm: giver
+          tolerance: 0.05
+          timeout: 45.0
+          target: [0.9294, -0.1972, 0.0677, -2.1931, -0.5904, 0.6743, 0.0835]
+        giver_home:
+          type: joint
+          arm: giver
+          tolerance: 0.01
+          timeout: 45.0
+          target: [1.05, 0.0, 0.0, -2.27, 0.0, 0.35, 0.0]
+      handover_left_retreat:
+        steps: [left_retreat]
+        left_retreat:
+          type: joint
+          arm: left
+          timeout: 45.0
+          target: [0.04107157, 0.79646953, -0.46556125, -1.81809928, 0.68103996, -0.17637141, -1.06225327]
       # approach.place_return_sequence target: menu 0 right return from cup_retreat, one joint line (reverse of menu 7).
       cup_right_return:
         steps:

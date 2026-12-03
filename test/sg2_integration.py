@@ -148,6 +148,7 @@ def main(urdf_path, legacy=False, report=None, approach=False, approach_only=Fal
             )
         config_dir = Path(get_package_share_directory("demo_1f")) / "config"
         preset = yaml.safe_load((config_dir / "handover.yaml").read_text())["handover_demo"]["ros__parameters"]
+        preset["handover_return_sequence"] = ""  # Compare the original coordinated retreat presets.
         speeds_config = config_dir / "speeds.yaml"
         if legacy:
             preset["smooth_motion"] = False

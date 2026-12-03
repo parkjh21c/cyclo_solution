@@ -217,7 +217,7 @@ void TaskManager::start_demo_stage() {
   }
   command_head(demo_stage_); // Runs beside the stage; its outcome is only logged.
   if (demo_stage_ == "APPROACH_CUP" && side_ && demo_independent_return_ &&
-      !start_side_return(reason)) {
+      !motion_.side_return_started() && !start_side_return(reason)) {
     // Nothing moved: handled like the stage's other failures before motion.
     fail_demo_stage("SIDE_BEFORE_MOTION", reason,
         demo_can_retry(demo_stage_, "SIDE_BEFORE_MOTION"));
@@ -246,7 +246,7 @@ void TaskManager::start_demo_stage() {
     return;
   }
   if (demo_stage_ == "HANDOVER") {
-    if (!motion_.start("right_to_left", reason)) {
+    if (!start_handover("right_to_left", reason)) {
       finish_demo(false, "HANDOVER_NOT_READY", reason);
     }
     return;
@@ -764,7 +764,9 @@ void TaskManager::tick_demo() {
     finish_demo(false, failure.code, failure.detail, false);
     return;
   }
-  if (side_failure_ && !demo_cancel_requested_ && !side_stage_stop_sent_) {
+  const bool handover_fallback = side_failure_ && side_failure_->before_motion &&
+      demo_stage_ == "HANDOVER" && motion_.side_return_started();
+  if (side_failure_ && !handover_fallback && !demo_cancel_requested_ && !side_stage_stop_sent_) {
     side_stage_stop_sent_ = true; // The stage stops; its end reports the side failure.
     if (active_cup_motion_) active_cup_motion_->cancel();
     if (demo_stage_ == "PICK_DYNAMIXEL") cancel_pick(); // Runs beside the left return.
@@ -848,6 +850,7 @@ void TaskManager::tick_demo() {
         if (!initial_motion_->running()) outcome = &initial_motion_->result();
       } else if (demo_stage_ == "HANDOVER") {
         motion_.tick();
+        watch_side();
         if (!motion_.running()) outcome = &motion_.result();
       } else if (active_cup_motion_) {
         active_cup_motion_->tick();
