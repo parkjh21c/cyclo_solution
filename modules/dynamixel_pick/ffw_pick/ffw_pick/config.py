@@ -66,6 +66,8 @@ class PickConfig:
     retry_wait: float
     empty_tries: int
     state_tolerance: float
+    rim_margin: float
+    rim_raises: tuple
 
 
 COMMAND_LINE = ('ns', 'above', 'lift', 'speed', 'accel', 'turn_window', 'budget', 'hold',

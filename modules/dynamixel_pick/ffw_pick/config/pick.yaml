@@ -4,6 +4,8 @@
     ns: /ffw_grasp/right_wrist  # ffw_grasp grasp_planner namespace (plan service, poses)
     above: 0.02  # m: the joint path ends this far behind the hover along the finger axis
     # (was 0.10; 2026-11-26 robot test: a 12 cm line with hover 0.10 bends the joints less)
+    rim_margin: 0.010  # m kept between the fingers and the basket walls on the way to the hover
+    rim_raises: [0.03, 0.05, 0.0]  # m the middle of that path is raised, first that passes wins
     lift: 0.15  # m straight up after closing
     speed: 0.3  # velocity scaling 0-1
     accel: 0.3  # acceleration scaling 0-1 (2026-12-01: 0.2 -> 0.4 -> 0.3; 0.4 left the right wrist moving at HANDOVER start)

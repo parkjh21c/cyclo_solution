@@ -40,7 +40,7 @@ from ffw_pick.config import (
 from ffw_pick.gripper import joint_for, load_gripper
 from ffw_pick.hold import (
     HOLD_MAX_AGE, HOLD_TIMEOUT, joints_moved, wait_for_release)
-from ffw_pick.kinematics import Chain, FLIP, pose_parts, tip, urdf_links
+from ffw_pick.kinematics import Chain, FLIP, link_boxes, pose_parts, tip, urdf_links
 from ffw_pick.resources import PickResources
 import numpy as np
 
@@ -69,6 +69,10 @@ CHECK_BATCH = 8  # state validity requests in flight at once (first_bad); the se
 CHECK_WAIT = 2.0  # s for a batch; requests still unanswered are sent again one at a time
 WALL_SAMPLE = 0.01  # m between gripper positions checked against the basket walls (wall_gap)
 WALL_FINGER_LENGTH = 0.128  # m of finger in wall_gap: URDF rh_p12_rn (MoveIt checks that one)
+RAISE_STEPS = 12  # Newton steps of raise_joints
+RAISE_TOLERANCE = 1e-4  # m and rad
+RAISE_DELTA = 1e-5  # rad
+LIMIT_SLACK = 1e-3  # rad a raised path may be nearer to a joint limit than the direct one
 COMMAND_WINDOW = 1.0  # s with no arm controller command before a pick moves
 COMMAND_DRAIN = 0.05  # s always spun before that check so queued commands are counted
 
@@ -208,6 +212,33 @@ def wall_gap(option, rotation, lift, basket, task):
                      rotation, halves).min()
             for name, dims, center, wall_rot in basket_boxes(task) if name.startswith(WALL_BOXES)]
     return min(gaps) if gaps else math.inf
+
+
+def path_gap(tcp_poses, fingers, basket, task):
+    """Least gap (m) of the finger boxes (kinematics.link_boxes, TCP frame) to the basket walls
+    over 4x4 TCP poses; < 0 = overlap."""
+    position, base = basket
+    walls = [(position + base @ center, base @ rot, np.array(dims) / 2)
+             for name, dims, center, rot in basket_boxes(task) if name.startswith(WALL_BOXES)]
+    poses = np.array(tcp_poses)
+    jobs = []  # (least possible gap, pose, finger group, wall): nearest first, the rest skipped
+    for f, (_, centers, halves) in enumerate(fingers):
+        middle = (centers.min(axis=0) + centers.max(axis=0)) / 2
+        radius = (np.linalg.norm(centers - middle, axis=1)
+                  + np.linalg.norm(halves, axis=1)).max()
+        at = poses[:, :3, :3] @ middle + poses[:, :3, 3]
+        for w, (center, rot, half) in enumerate(walls):
+            away = np.linalg.norm(np.maximum(np.abs((at - center) @ rot) - half, 0.0), axis=1)
+            jobs += [(b, p, f, w) for p, b in enumerate(away - radius)]
+    least = math.inf
+    for bound, p, f, w in sorted(jobs):
+        if bound >= least:
+            break
+        pose, (rotation, centers, halves) = poses[p], fingers[f]
+        center, rot, half = walls[w]
+        least = min(least, box_gaps(center, rot, half, pose[:3, 3] + centers @ pose[:3, :3].T,
+                                    pose[:3, :3] @ rotation, halves).min())
+    return float(least)
 
 
 def wall_order(entries, gaps):
@@ -393,6 +424,67 @@ def joint_path(joints, start, goal, step=JOINT_STEP):
     count = max(1, int(math.ceil(max(abs(goal[n] - start[n]) for n in joints) / step)))
     return [{**start, **{n: start[n] + (goal[n] - start[n]) * i / count for n in joints}}
             for i in range(1, count + 1)]
+
+
+def raise_joints(chain, joints, values, height, fixed=''):
+    """(n,) least joint change that lifts the TCP of values by height (m), its rotation and joint
+    fixed kept, or None when it does not converge."""
+    used = [k for k, n in enumerate(joints) if n != fixed]
+    target = chain.fk(values)
+    target[2, 3] += height
+    q0 = np.array([values[n] for n in joints])
+    q = q0.copy()
+    for _ in range(RAISE_STEPS):
+        pose = chain.fk({**values, **dict(zip(joints, q))})
+        error = np.concatenate((target[:3, 3] - pose[:3, 3], turn_vector(pose, target)))
+        if np.abs(error).max() < RAISE_TOLERANCE:
+            return q - q0
+        jacobian = np.empty((6, len(joints)))
+        for k in used:
+            moved = q.copy()
+            moved[k] += RAISE_DELTA
+            other = chain.fk({**values, **dict(zip(joints, moved))})
+            jacobian[:3, k] = (other[:3, 3] - pose[:3, 3]) / RAISE_DELTA
+            jacobian[3:, k] = turn_vector(pose, other) / RAISE_DELTA
+        q[used] += np.linalg.lstsq(jacobian[:, used], error, rcond=1e-3)[0]
+    return None
+
+
+def turn_vector(a, b):
+    """Small rotation (rad, base frame) from pose a to pose b."""
+    r = b[:3, :3] @ a[:3, :3].T
+    return np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]]) / 2
+
+
+def raised_path(chain, joints, start, goal, height, margin):
+    """joint_path start -> goal with its middle lifted by height (sin^2 along the path, both ends
+    kept), or None when the lift has no solution near the middle. A joint that starts within
+    margin of its limit (joint 2 at initial pose 3) is not used for the lift."""
+    states = joint_path(joints, start, goal)
+    if not height:
+        return states
+    middle = {**start, **{n: (start[n] + goal[n]) / 2 for n in joints}}
+    room = {n: min(start[n] - low, high - start[n])
+            for n, (low, high) in ((n, chain.limits(n)) for n in joints)}
+    tight = min(room, key=room.get)
+    change = raise_joints(chain, joints, middle, height, tight if room[tight] < margin else '')
+    if change is None:
+        return None
+    share = [math.sin(math.pi * i / len(states)) ** 2 for i in range(1, len(states) + 1)]
+    return [{**s, **{n: s[n] + w * d for n, d in zip(joints, change)}}
+            for s, w in zip(states, share)]
+
+
+def past_limits(chain, joints, states, direct, margin):
+    """Name of the first joint that a state takes nearer than margin to its URDF limit and nearer
+    than the same state of the direct path, or ''."""
+    for n in joints:
+        low, high = chain.limits(n)
+        for s, d in zip(states, direct):
+            least = min(margin, d[n] - low, high - d[n])
+            if min(s[n] - low, high - s[n]) < least - LIMIT_SLACK:
+                return n
+    return ''
 
 
 def round_corners(joints, states, corners, half=CORNER):
@@ -630,7 +722,9 @@ def _main(argv, hooks, resources):
                         lambda m: commands.append(time.monotonic()), 10)
     scene_opening = {}  # finger boxes currently in the scene
     finger_state = {}  # URDF fingers: gripper joint value collision checks use ('value')
-    spent = {'checks': 0, 'check_s': 0.0, 'scene_s': 0.0, 'resent': 0}  # collision checks, scene
+    spent = {'checks': 0, 'check_s': 0.0, 'scene_s': 0.0, 'resent': 0,
+             'rim_s': 0.0}  # collision checks, scene, rim gap
+    finger_cache = {}  # opening -> finger boxes (fingers_at)
 
     def spin(seconds, until=lambda: False, check_cancel=True):
         end = time.monotonic() + seconds
@@ -1168,11 +1262,58 @@ def _main(argv, hooks, resources):
                     f' {spent["check_s"] - before["check_s"]:.1f}'
                     + (f' ({spent["resent"] - before["resent"]} resent)'
                        if spent['resent'] > before['resent'] else '')
+                    + f', rim {spent["rim_s"] - before["rim_s"]:.1f}'
                     + f', scene {spent["scene_s"] - before["scene_s"]:.1f}]')
         found, why, ompl = attempt(option, rotation, now, lift, deadline, bound, lines)
         if found:
             return (found[0], found[1] + timing()) + found[2:], '', ompl
         return None, why + timing(), ompl
+
+    def fingers_at(opening):
+        """Finger boxes in the TCP frame at this opening (URDF, else the task's layers)."""
+        if opening not in finger_cache:
+            found = link_boxes(urdf, arm_cfg.wrist_link, arm_cfg.end_effector_link,
+                               arm_cfg.finger_links,
+                               {arm_cfg.gripper_joint: joint_for(gripper.table, opening)})
+            if not found:
+                layers = finger_layers(task, opening)
+                found = [(np.eye(3), np.array([c for _, c in layers]),
+                          np.array([h for h, _ in layers]))]
+            finger_cache[opening] = found
+        return finger_cache[opening]
+
+    def rim_gap(states, opening):
+        """path_gap of joint states at this opening; its time counts in spent."""
+        started = time.time()
+        gap = path_gap([chain.fk(s) for s in states], fingers_at(opening),
+                       scene_opening['basket'], task)
+        spent['rim_s'] += time.time() - started
+        return gap
+
+    def path_to(goal, now, opening):
+        """(states, 'raised .., rim gap ..', '') of the first of rim_raises whose joint path to
+        goal keeps the limits, rim_margin and no contact, or (None, '', why of each)."""
+        direct, reasons = joint_path(arm_joints, now, goal), []
+        for height in pick_cfg.rim_raises:
+            name = f'raised {height * 100:.0f} cm'
+            states = raised_path(chain, arm_joints, now, goal, height, arm_cfg.joint_margin)
+            if states is None:
+                reasons.append(f'{name}: no solution')
+                continue
+            limit = past_limits(chain, arm_joints, states, direct, arm_cfg.joint_margin)
+            if limit:
+                reasons.append(f'{name}: {limit} too near its limit')
+                continue
+            gap = rim_gap(states, opening)
+            if gap < pick_cfg.rim_margin:
+                reasons.append(f'{name}: rim gap {gap * 1000:.0f} mm')
+                continue
+            text = first_bad(states)[1]
+            if text:
+                reasons.append(f'{name}: collides {text}')
+                continue
+            return states, f'{name}, rim gap {gap * 1000:.0f} mm', ''
+        return None, '', ', '.join(reasons)
 
     def attempt(option, rotation, now, lift, deadline, bound, lines):
         """try_approach without the timing."""
@@ -1182,7 +1323,7 @@ def _main(argv, hooks, resources):
         start = joints_of(now)
 
         def start_collides(q):
-            return first_bad(joint_path(arm_joints, now, with_arm(now, q)))[0] is not None
+            return path_to(with_arm(now, q), now, option['opening'])[0] is None
         for target, begin in (('above', option['hover'] + args.above * z),
                               ('hover', option['hover'])):
             approach = line_points(begin, grasp, LINE_STEP)
@@ -1214,21 +1355,22 @@ def _main(argv, hooks, resources):
                 states, why = free_path(line, now, False, deadline, bound)
                 if states is None:
                     return None, why, ompl
-                joints = joint_path(arm_joints, now, states[0])
-                traj, text = None, first_bad(joints)[1]
-                if not text:
+                joints, rim, text = path_to(states[0], now, option['opening'])
+                traj = None
+                if joints is not None:
                     traj, text = own_path([joints, states[1:g + 1]], now)
                 if traj is not None:
                     move = max(abs(states[0][n] - now[n]) for n in arm_joints)
-                    path = [start] + [joints_of(v) for v in states]
+                    path = [start] + [joints_of(v) for v in joints + states[1:]]
                     motion = sum(float(np.abs(b - a).max()) for a, b in zip(path, path[1:]))
                     how = (f'joint path to {target} (move {move:.2f} rad, limit margin'
-                           f' {limit_margin(chain, arm_joints, states[0]):.3f}) + analytic IK line,'
+                           f' {limit_margin(chain, arm_joints, states[0]):.3f}, {rim})'
+                           f' + analytic IK line,'
                            f' joint motion {motion:.2f} rad')
                     lifted = own_trajectory(states[g:]) if len(states) > g + 1 else None
                     return ([traj], how, states[g], lifted, motion, joints), '', ompl
                 ompl = ompl or (target, states, g)
-                why = f'joint path to {target} collides {text}'
+                why = f'joint path to {target} rejected: {text}'
                 if time.time() > deadline:
                     return None, f'{why} (search budget used up)', ompl
                 line.ban(0, start_collides)
@@ -1245,11 +1387,15 @@ def _main(argv, hooks, resources):
         bad = bad_states(traj_states(traj, now))
         if bad:
             return None, f'OMPL path collides {bad}'
+        gap = rim_gap(traj_states(traj, now), option['opening'])
+        if gap < pick_cfg.rim_margin:
+            return None, f'OMPL path: rim gap {gap * 1000:.0f} mm'
         line, why = own_path([states[1:g + 1]], states[0])
         if line is None:
             return None, why
         lifted = own_trajectory(states[g:]) if len(states) > g + 1 else None
-        return ([traj, line], f'OMPL to {target} (stops there) + analytic IK line', states[g],
+        return ([traj, line], f'OMPL to {target} (stops there, rim gap {gap * 1000:.0f} mm)'
+                f' + analytic IK line', states[g],
                 lifted, math.inf, traj_states(traj, now)), ''
 
     def search_approach(options, now, lift=0.0):

@@ -45,7 +45,8 @@ class TestInstalledSettings(unittest.TestCase):
         self.assertEqual(pick, PickConfig(
             ns='/ffw_grasp/right_wrist', above=0.10, lift=0.15, speed=0.35, accel=0.35,
             turn_window=15.0, budget=30.0, hold=2.0, home_lift=0.10, plan_tries=3,
-            retry_wait=2.0, empty_tries=3, state_tolerance=0.01))
+            retry_wait=2.0, empty_tries=3, state_tolerance=0.01, rim_margin=0.010,
+            rim_raises=(0.03, 0.05, 0.0)))
         self.assertIsInstance(pick.plan_tries, int)
         self.assertIsInstance(pick.turn_window, float)
 

@@ -56,6 +56,10 @@ class Chain:
                 'limit': (-math.inf, math.inf) if limit is None else
                 (float(limit.get('lower', -math.inf)), float(limit.get('upper', math.inf))),
                 'velocity': math.inf if limit is None else float(limit.get('velocity', math.inf)),
+                'mimic': None if joint.find('mimic') is None else (
+                    joint.find('mimic').get('joint'),
+                    float(joint.find('mimic').get('multiplier', 1.0)),
+                    float(joint.find('mimic').get('offset', 0.0))),
             }
         self.joints = []
         link = tip
@@ -82,7 +86,11 @@ class Chain:
         out = np.eye(4)
         for j in self.joints:
             out = out @ j['static']
-            q = values.get(j['name'], 0.0)
+            if j['mimic']:
+                source, multiplier, offset = j['mimic']
+                q = values.get(source, 0.0) * multiplier + offset
+            else:
+                q = values.get(j['name'], 0.0)
             if j['type'] in ('revolute', 'continuous'):
                 out = out @ transform(axis_matrix(j['axis'], q), np.zeros(3))
             elif j['type'] == 'prismatic':
@@ -104,6 +112,34 @@ def urdf_links(urdf, below=None):
         out.add(todo[-1])
         todo += children.get(todo.pop(), [])
     return out
+
+
+def link_boxes(urdf, root, frame, links, values):
+    """Box collisions of links in frame (both below root) at joint values: [(rotation, centers,
+    halves)], boxes of equal rotation in one entry; [] when the links have no boxes."""
+    to_frame = np.linalg.inv(Chain(urdf, root, frame).fk(values))
+    groups = []
+    for link in ET.fromstring(urdf).findall('link'):
+        if link.get('name') not in links:
+            continue
+        pose = to_frame @ Chain(urdf, root, link.get('name')).fk(values)
+        for collision in link.findall('collision'):
+            shape = collision.find('geometry/box')
+            if shape is None:
+                continue
+            origin = collision.find('origin')
+            at = pose @ transform(rpy_matrix(*floats(origin, 'rpy', '0 0 0')),
+                                  floats(origin, 'xyz', '0 0 0'))
+            half = floats(shape, 'size', '0 0 0') / 2
+            for rotation, centers, halves in groups:
+                if np.allclose(rotation, at[:3, :3], atol=1e-6):
+                    break
+            else:
+                centers, halves = [], []
+                groups.append((at[:3, :3], centers, halves))
+            centers.append(at[:3, 3])
+            halves.append(half)
+    return [(r, np.array(c), np.array(h)) for r, c, h in groups]
 
 
 def tip(chain, values, tip_below):
