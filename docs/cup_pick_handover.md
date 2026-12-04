@@ -219,6 +219,7 @@ ros2 param set /handover_demo pour_fixed.enabled true
 | `offset_z` | `approach.yaml` | 메뉴 4 손 높이 = 입구 + 높이/2 + `offset_z` (지금 입구 위 약 32 mm) |
 | `grasp_height`, `insert_depth` | `pick.yaml` | 메뉴 6 잡는 높이(0.075가 테이블 한계)와 깊이. 깊이를 늘리면 메뉴 7에서 오른손이 더 깊이 들어가 손가락끼리 부딪힘 |
 | 메뉴 7 `left_target`·`right_target`, `cup_insert`·`cup_retreat` z | `handover.yaml` | 두 손이 컵을 잡는 높이(지금 왼손 75 mm, 오른손 약 124 mm). `scripts/shift_cup_receiver_height.py`로 다시 계산 |
+| 메뉴 7 `left_target`·`cup_retreat` x, 메뉴 9 왼손 `cup_insert` x | `handover.yaml` | 컵을 오른손 중심에 맞추는 보정(지금 x 0.384, +4 mm, 2026-12-04). `scripts/shift_cup_receiver_height.py 0.004 --axis x --arm left`처럼 계산 |
 | 메뉴 9 왼손 `cup_insert` y | `handover.yaml` | 메뉴 7 오른손이 컵을 −y로 끄는 만큼 깊게(지금 5 mm) |
 | `lip_radius`, `grasp_height`, `clearance`, `axis_behind_tcp` | `demo.yaml` `pour` | 붓기 입구 위치와 바구니 벽 위 컵 높이(지금 바닥이 벽 위 약 32 mm) |
 | `REAL_RADIUS`, `CUP_HEIGHT` | `scripts/generate_cup_pour_targets.py`, `scripts/cup_layout_check.py` | 점검·생성 도구 |
