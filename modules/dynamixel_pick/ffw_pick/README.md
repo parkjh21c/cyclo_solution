@@ -27,7 +27,9 @@ ros2 run ffw_pick pick_moveit --check-state                        # move_group 
 
 ## 액션 `/dynamixel_pick/execute` (`action_server`, TaskManager 전용)
 
-- goal: `execute`, `move_to_observe`, `hold_before_motion`(첫 동작 전 `/dynamixel_pick/release` 까지 대기, feedback `PICK_HOLD`)
+- goal: `execute`, `move_to_observe`, `hold_before_motion`(첫 동작 전 `/dynamixel_pick/release` 까지 대기, feedback `PICK_HOLD`),
+  `recover`(빈손 뒤: 그 자리에서 열기 → HOME → 다시 관측 → pick), `skip_last`(마지막으로 노린 물체를 제외, 앞의 제외도 유지),
+  `keep_skips`(앞의 제외를 유지; 끄면 시작할 때 지움)
 - feedback: `phase`, `detail`, `end_joint_names`·`end_positions`(그 phase 가 시작하는 궤적의 마지막 점, 모르면 비어 있음).
   궤적 실행 phase(`LIFT` 등)에 채워지고, TaskManager 는 `LIFT` 의 값으로 핸드오버 첫 구간을 미리 준비한다
 - result: `success`, `holding`(검증 안 함, 항상 false), `motion_started`, `stop_confirmed`, `retryable`, `error_code`, `message`

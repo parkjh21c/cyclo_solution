@@ -21,6 +21,9 @@ class PickRun:
         self.stopping = stopping or threading.Event()
         self.move_to_observe = handle.request.move_to_observe
         self.hold = handle.request.hold_before_motion
+        self.recover = handle.request.recover
+        self.skip_last = handle.request.skip_last
+        self.keep_skips = handle.request.keep_skips or handle.request.skip_last
         self.released = threading.Event()  # set by /dynamixel_pick/release while holding
         self.lock = threading.Lock()
         self.holding = False
@@ -83,8 +86,9 @@ class PickServer(Node):
 
     def accept(self, request):
         with self.lock:
-            if self.stopping.is_set() or self.busy or self.faulted or (request.move_to_observe and not request.execute) or \
-                    (request.hold_before_motion and request.move_to_observe):  # a held pick must not move first
+            moves_first = request.move_to_observe or request.recover
+            if self.stopping.is_set() or self.busy or self.faulted or (moves_first and not request.execute) or \
+                    (request.hold_before_motion and moves_first):  # a held pick must not move first
                 return GoalResponse.REJECT
             self.busy = True
         return GoalResponse.ACCEPT

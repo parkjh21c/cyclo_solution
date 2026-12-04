@@ -3,6 +3,10 @@ bool execute
 bool move_to_observe
 # Stop before the first motion until /dynamixel_pick/release (feedback PICK_HOLD).
 bool hold_before_motion
+# After an empty grasp: open where the hand is, go to the observation pose, then pick.
+bool recover
+bool skip_last  # leave out the object of the last pick (keeps the earlier skips too)
+bool keep_skips  # false: all skipped objects may be picked again
 ---
 bool success
 bool holding

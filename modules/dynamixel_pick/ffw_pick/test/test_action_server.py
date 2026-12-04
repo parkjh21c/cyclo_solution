@@ -208,6 +208,29 @@ class TestPickAction(unittest.TestCase):
             self.assertTrue(result.retryable)
             self.assertFalse(result.motion_started)
 
+    def test_recover_options_reach_the_engine_and_default_off(self):
+        seen = []
+
+        def engine(args, hooks):
+            seen.append((hooks.recover, hooks.skip_last, hooks.keep_skips))
+            return 0
+        goals = (PickDynamixel.Goal(execute=True),
+                 PickDynamixel.Goal(execute=True, recover=True),
+                 PickDynamixel.Goal(execute=True, recover=True, keep_skips=True),
+                 PickDynamixel.Goal(execute=True, recover=True, skip_last=True))
+        with patch('ffw_pick.pick_moveit.main', engine):
+            for goal in goals:
+                handle = self.wait(self.client.send_goal_async(goal))
+                self.assertTrue(handle.accepted)
+                self.wait(handle.get_result_async())
+        self.assertEqual(seen, [(False, False, False), (True, False, False),
+                                (True, False, True), (True, True, True)])
+
+    def test_recover_moves_so_it_needs_execute_and_cannot_hold(self):
+        for goal in (PickDynamixel.Goal(recover=True),
+                     PickDynamixel.Goal(execute=True, recover=True, hold_before_motion=True)):
+            self.assertFalse(self.wait(self.client.send_goal_async(goal)).accepted)
+
     def test_existing_client_can_request_again_after_backend_restart(self):
         with patch('ffw_pick.pick_moveit.main', return_value=0):
             first = self.send()

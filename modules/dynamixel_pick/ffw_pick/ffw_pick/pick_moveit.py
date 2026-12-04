@@ -73,6 +73,7 @@ RAISE_STEPS = 12  # Newton steps of raise_joints
 RAISE_TOLERANCE = 1e-4  # m and rad
 RAISE_DELTA = 1e-5  # rad
 LIMIT_SLACK = 1e-3  # rad a raised path may be nearer to a joint limit than the direct one
+OPENED_BELOW = 0.1  # rad: recover counts the gripper as open under this
 COMMAND_WINDOW = 1.0  # s with no arm controller command before a pick moves
 COMMAND_DRAIN = 0.05  # s always spun before that check so queued commands are counted
 
@@ -1870,7 +1871,16 @@ def _main(argv, hooks, resources):
             return 1
         if args.home:
             return go_home()
-        if hooks and hooks.move_to_observe:
+        recover = bool(getattr(hooks, 'recover', False))
+        if recover:  # nothing (or a badly held object) in the hand: let go above the basket
+            spin(2.0, lambda: 'joints' in got)
+            run_gripper(gripper.table[0][0], 'recover open')
+            if not gripper_now() < OPENED_BELOW:
+                hooks.error_code = 'RECOVER_OPEN_FAILED'
+                hooks.message = f'Gripper did not open ({gripper_now():.3f} rad); arm not moved'
+                print(f'stopped: {hooks.message}')
+                return 1
+        if hooks and (hooks.move_to_observe or recover):
             hooks.phase('PICK_OBSERVATION_POSE', 'Moving right wrist to basket observation pose')
             if go_home():
                 return 1
@@ -1894,7 +1904,14 @@ def _main(argv, hooks, resources):
         if not args.no_plan and not clear_client.wait_for_service(timeout_sec=5.0):
             print(f'no {args.ns}/clear_skips: restart pick_demo (older ffw_grasp)')
             return 1
-        clear_skips()
+        if getattr(hooks, 'skip_last', False):
+            skipped = call(skip_client, Trigger.Request())
+            if skipped is None or not skipped.success:
+                note('skip_last: nothing to skip')  # the pick goes on with every object
+            else:
+                note(f'skip_last: {skipped.message}')
+        if not getattr(hooks, 'keep_skips', False):
+            clear_skips()
         cycles = args.cycles if args.release_home else 1
         empty, status = 0, ''
         while cycles == 0 or tally.get('cycle', 0) < cycles:
@@ -1924,7 +1941,8 @@ def _main(argv, hooks, resources):
                 if args.run:
                     count('picked')
                 empty = 0
-                clear_skips()  # a neighbor is gone: a skipped object may be free now
+                if hooks is None:  # demo: the grasp is not verified yet, the next request decides
+                    clear_skips()  # a neighbor is gone: a skipped object may be free now
             elif status == 'empty hand':
                 count('empty_hand')
                 empty += 1
