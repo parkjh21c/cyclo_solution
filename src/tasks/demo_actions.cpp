@@ -659,8 +659,10 @@ void TaskManager::start_next_cycle() {
 void TaskManager::fail_demo_stage(const std::string & code,
     const std::string & detail, bool retryable) {
   if (code == "STOP_UNCONFIRMED" || code == "SCENE_UNCONFIRMED") demo_faulted_ = true;
-  retryable = retryable && !demo_faulted_ && !demo_cancel_requested_ && !cup_motion_blocked();
-  if (retryable && demo_retries_ < demo_max_retries_) {
+  const bool operator_only = demo_operator_only(demo_stage_, code);
+  retryable = (retryable || operator_only) && !demo_faulted_ && !demo_cancel_requested_ &&
+              !cup_motion_blocked();
+  if (retryable && !operator_only && demo_retries_ < demo_max_retries_) {
     if (pick_in_flight() && (!pick_ || !pick_->owned)) cancel_pick(); // REFINE_CUP retry.
     ++demo_retries_;
     demo_stage_active_ = false;

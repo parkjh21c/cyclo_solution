@@ -14,7 +14,12 @@ inline bool demo_can_retry(const std::string & stage, const std::string & code) 
     return code == "WRIST_NOT_READY" || code == "WRIST_INPUT_MISSING" ||
            code == "RIM_NOT_CONFIRMED";
   }
-  if (stage == "PICK_CUP") return code == "CUP_NOT_FOUND"; // Fails before any motion.
+  if (stage == "PICK_CUP") return code == "CUP_NOT_FOUND"; // Before any arm motion.
   return false;
+}
+
+// Already retried inside the stage: wait for the operator (resume), no stage retry.
+inline bool demo_operator_only(const std::string & stage, const std::string & code) {
+  return stage == "PICK_CUP" && code == "CUP_GRASP_EMPTY";
 }
 } // namespace demo_1f

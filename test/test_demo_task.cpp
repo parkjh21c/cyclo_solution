@@ -831,6 +831,20 @@ TEST_F(DemoTest, CupPickExecutionFailureStopsWithoutResume) {
   EXPECT_EQ(picks, 2); // Cell and empty-basket check.
   EXPECT_EQ(refine->runs, 1);
 }
+TEST_F(DemoTest, EmptyCupGraspWaitsForTheOperatorWithoutStageRetry) {
+  pick_cup->failures = 1;
+  pick_cup->failure = "CUP_GRASP_EMPTY"; // Menu 6 already grasped again 3 times.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "CUP_GRASP_EMPTY");
+  EXPECT_EQ(pick_cup->runs, 1);
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success);
+  EXPECT_EQ(pick_cup->runs, 2); // r runs menu 6 again.
+}
 TEST_F(DemoTest, ExhaustedObservationRetriesResumeWithoutRepicking) {
   approach->failures = 3;
   auto goal = send(); ASSERT_TRUE(goal);
@@ -1375,6 +1389,9 @@ TEST(DemoRecovery, DoesNotRetryReleaseOrArbitraryExecutionFailures) {
   EXPECT_TRUE(demo_can_retry("PICK_CUP", "CUP_NOT_FOUND"));
   EXPECT_FALSE(demo_can_retry("PICK_CUP", "SCENE_UNAVAILABLE"));
   EXPECT_FALSE(demo_can_retry("PICK_CUP", "EXECUTION_FAILED"));
+  EXPECT_FALSE(demo_can_retry("PICK_CUP", "CUP_GRASP_EMPTY"));
+  EXPECT_TRUE(demo_operator_only("PICK_CUP", "CUP_GRASP_EMPTY"));
+  EXPECT_FALSE(demo_operator_only("PICK_CUP", "CUP_NOT_FOUND"));
   for (const std::string stage : {"HANDOVER_CUP", "POUR_CUP", "HANDOVER_CUP_BACK", "PLACE_CUP"}) {
     EXPECT_FALSE(demo_can_retry(stage, "PLANNING_FAILED")) << stage;
     EXPECT_FALSE(demo_can_retry(stage, "EXECUTION_FAILED")) << stage;

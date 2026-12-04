@@ -1,11 +1,20 @@
 #pragma once
 #include "demo_1f/motions/common/cup_scene.hpp"
 #include "demo_1f/motions/common/sequence_motion.hpp"
+#include <optional>
 
 namespace demo_1f {
 // One arm (and the lift) within the initial_pose sequence's tolerance and stationary.
 bool arm_at_initial_pose(const Config & config, const RobotContext & context,
     const std::string & arm, std::string & reason);
+
+struct ArmTarget {
+  std::vector<double> joints; // In the arm's config joint order.
+  double tolerance;           // Tightest initial_pose tolerance of those joints.
+};
+// One arm's initial_pose joint targets.
+std::optional<ArmTarget> initial_arm_target(
+    const Config & config, const std::string & arm, std::string & reason);
 
 // Initial pose sequence. With a scene port, a held cup model is released before the grippers open.
 class InitialPoseMotion : public SequenceMotion {

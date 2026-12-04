@@ -1906,6 +1906,7 @@ TEST_F(ApproachFixture, PickHeadingIsFixedRegardlessOfStartPose) {
 
 TEST_F(ApproachFixture, PickApproachStopsAfterOpenAndPregrasp) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   relaxed_pick_arrival = true;
   PickCupConfig pc = test_pick_config();
   pc.stop_at_pregrasp = true;
@@ -1945,6 +1946,7 @@ TEST_F(ApproachFixture, PickApproachStopsAfterOpenAndPregrasp) {
 
 TEST_F(ApproachFixture, PickInsertsClosesAttachesAndLifts) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   relaxed_pick_arrival = true;
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
@@ -2027,6 +2029,7 @@ protected:
 
 TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   relaxed_pick_arrival = true;
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
@@ -2094,6 +2097,7 @@ TEST_F(PlaceFixture, PlaceReversesTheRecordedPick) {
 
 TEST_F(PlaceFixture, PlaceLowerFailureNeverOpensTheGripper) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   relaxed_pick_arrival = true;
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
@@ -2130,6 +2134,7 @@ TEST_F(PlaceFixture, PlaceNeedsARecordedPick) {
 
 TEST_F(ApproachFixture, PickFallsBackToClearAndLowerWhenDirectPtpFailsBeforeMotion) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2163,6 +2168,7 @@ TEST_F(ApproachFixture, PickFallsBackToClearAndLowerWhenDirectPtpFailsBeforeMoti
 
 TEST_F(ApproachFixture, PickDoesNotFallBackAfterArmMoved) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2191,6 +2197,7 @@ TEST_F(ApproachFixture, PickDoesNotFallBackAfterArmMoved) {
 
 TEST_F(ApproachFixture, PickInsertFailureNeverClosesGripper) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   relaxed_pick_arrival = true;
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
@@ -2319,28 +2326,234 @@ TEST_F(ApproachFixture, PickContinuousFallsBackToStepsWhenRejectedBeforeMotion) 
   }
 }
 
-TEST_F(ApproachFixture, PickContinuousOnlyFromTheInitialPose) {
+TEST_F(ApproachFixture, PickAwayFromTheInitialPoseIsRefusedBeforeOpening) {
   tcp_for_refinement("left");
   initial_pose_at_zero();
   arm_joint = .1; // Outside the initial pose tolerance.
   PickCupConfig pc = test_pick_config();
-  pc.continuous_insert = true;
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pick.start("left", "cup", reason, true));
-  for (int i = 0; i < 60 && pick.running(); ++i) {
+  const auto started = Clock::now();
+  while (pick.running() && elapsed(started) < 3) {
     feedback(0);
+    observe("head"); // A valid cup does not help.
+    pick.tick();
+  }
+  EXPECT_EQ(pick.result().state, "FAILED");
+  EXPECT_EQ(pick.result().code, "CUP_NOT_FOUND");
+  EXPECT_NE(pick.result().detail.find("Not at the initial pose"), std::string::npos);
+  EXPECT_TRUE(executor.steps.empty());
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(PlaceFixture, RefusedPickKeepsThePlaceTarget) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  relaxed_pick_arrival = true;
+  PickCupConfig pc = test_pick_config();
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  run_pick(pick);
+  const size_t steps = executor.steps.size();
+  arm_joint = .1; // Holding the cup, away from the initial pose.
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  const auto started = Clock::now();
+  while (pick.running() && elapsed(started) < 3) {
+    feedback(0);
+    pick.tick();
+  }
+  EXPECT_EQ(pick.result().code, "CUP_NOT_FOUND");
+  EXPECT_EQ(executor.steps.size(), steps); // The gripper stays closed.
+  EXPECT_TRUE(pick.last_pick());
+}
+
+TEST_F(ApproachFixture, PickNeverUsesTheCupSavedBeforeItStarted) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  observe("head", 0, true, .09, 3); // Saved, then the cup is taken away.
+  std::this_thread::sleep_for(5ms);
+  std::string reason;
+  ASSERT_TRUE(context->tracked_head_cup("cup", config.max_age, reason));
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  const auto started = Clock::now();
+  while (pick.running() && elapsed(started) < 3) {
+    feedback(0);
+    complete();
+    pick.tick();
+    std::this_thread::sleep_for(5ms);
+  }
+  EXPECT_EQ(pick.result().code, "CUP_NOT_FOUND");
+  EXPECT_NE(pick.result().detail.find("No new cup observation"), std::string::npos);
+  ASSERT_EQ(executor.steps.size(), 1u); // Opened; the arm never moved.
+  EXPECT_EQ(executor.steps[0].name, "PICK_OPEN");
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(ApproachFixture, PickUsesTheCupMeasuredAfterItStarted) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  pc.stop_at_pregrasp = true;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  observe("head", 0, true, .09, 3);
+  std::this_thread::sleep_for(5ms);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 30 && pick.running(); ++i) {
+    feedback(0);
+    observe("head", .06); // Moved 6 cm before the arm arrived.
+    complete();
+    pick.tick();
+  }
+  ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
+  EXPECT_NEAR(pick.estimated_cup_pose().pose.position.x, .60, 1e-9);
+  ASSERT_FALSE(scene.scenes.empty());
+  EXPECT_NEAR(scene.scenes[0].world.collision_objects[0].primitive_poses[0].position.x, .60, 1e-9);
+}
+
+TEST_F(ApproachFixture, PickGoesOnOneFreshFrameNearTheSavedCup) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  pc.stop_at_pregrasp = true;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  observe("head", 0, true, .09, 3);
+  std::this_thread::sleep_for(1100ms); // Old samples cannot join a new 3-sample track.
+  feedback(0);                         // Joint states went stale while sleeping.
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 30 && pick.running(); ++i) {
+    feedback(0);
+    if (i == 1) observe("head", .004); // One frame after the start, 4 mm away.
+    complete();
+    pick.tick();
+  }
+  ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
+  EXPECT_NEAR(pick.estimated_cup_pose().pose.position.x, .544, 1e-9);
+}
+
+TEST_F(ApproachFixture, PickWaitsForThreeFramesWhenTheCupMovedOver5mm) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  pc.stop_at_pregrasp = true;
+  config.observation_timeout = 2;
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  observe("head", 0, true, .09, 3);
+  std::this_thread::sleep_for(1100ms);
+  feedback(0);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 30 && pick.running(); ++i) {
+    feedback(0);
+    if (i == 1) observe("head", .006); // 6 mm away: one frame is not enough.
+    complete();
+    pick.tick();
+  }
+  ASSERT_TRUE(pick.running());
+  EXPECT_TRUE(scene.scenes.empty());
+  observe("head", .006, true, .09, 2);
+  for (int i = 0; i < 30 && pick.running(); ++i) {
+    feedback(0);
+    complete();
+    pick.tick();
+  }
+  ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
+  EXPECT_NEAR(pick.estimated_cup_pose().pose.position.x, .546, 1e-9);
+}
+
+std::vector<std::string> step_names(const Executor & executor) {
+  std::vector<std::string> names;
+  for (const auto & step : executor.steps) names.push_back(step.name);
+  return names;
+}
+
+long closes(const Executor & executor) {
+  const auto names = step_names(executor);
+  return std::count(names.begin(), names.end(), "PICK_CLOSE");
+}
+
+TEST_F(ApproachFixture, PickOpenAngleAfterCloseRecoversBeforeAttach) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 60 && pick.running() &&
+       pick.current_phase() != "PICK_RECOVER_OPEN"; ++i) {
+    feedback(.8); // Nothing stopped the fingers.
+    observe("head");
+    complete();
+    pick.tick();
+  }
+  EXPECT_EQ(pick.current_phase(), "PICK_RECOVER_OPEN") << pick.result().detail;
+  const auto names = step_names(executor);
+  EXPECT_EQ(std::count(names.begin(), names.end(), "PICK_CLOSE"), 1);
+  EXPECT_EQ(names.back(), "PICK_RECOVER_OPEN");
+  for (const auto & s : scene.scenes) {
+    EXPECT_TRUE(s.robot_state.attached_collision_objects.empty()); // Never attached.
+  }
+}
+
+TEST_F(ApproachFixture, PickEmptyGraspBacksOutGoesHomeAndGraspsAgain) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 150 && pick.running(); ++i) {
+    feedback(closes(executor) <= 1 ? .8 : .33); // The first close finds no cup.
     observe("head");
     complete();
     pick.tick();
   }
   ASSERT_TRUE(pick.result().sequence_completed) << pick.result().detail;
-  ASSERT_EQ(executor.continuous.size(), 1u); // Only the lift.
-  EXPECT_EQ(executor.continuous[0].front().name, "PICK_LIFT");
-  ASSERT_EQ(executor.steps.size(), 5u);
-  EXPECT_EQ(executor.steps[1].name, "PICK_PREGRASP");
-  EXPECT_EQ(executor.steps[2].name, "PICK_INSERT");
-  EXPECT_FALSE(executor.steps[2].endpoints_only);
+  const auto names = step_names(executor);
+  const auto at = [&](const std::string & name) {
+    return std::find(names.begin(), names.end(), name) - names.begin();
+  };
+  ASSERT_LT(at("PICK_RECOVER_HOME"), static_cast<long>(names.size()));
+  EXPECT_EQ(at("PICK_RECOVER_OPEN"), at("PICK_CLOSE") + 1);
+  EXPECT_EQ(at("PICK_RECOVER_BACK"), at("PICK_RECOVER_OPEN") + 1);
+  EXPECT_EQ(at("PICK_RECOVER_HOME"), at("PICK_RECOVER_BACK") + 1);
+  EXPECT_EQ(std::count(names.begin(), names.end(), "PICK_CLOSE"), 2);
+  const auto & back = executor.steps[at("PICK_RECOVER_BACK")];
+  const auto & pregrasp = executor.steps[at("PICK_PREGRASP")];
+  EXPECT_EQ(back.type, "linear");
+  for (int k = 0; k < 3; ++k) EXPECT_NEAR(back.target[k], pregrasp.target[k], 1e-6);
+  const auto & home = executor.steps[at("PICK_RECOVER_HOME")];
+  EXPECT_EQ(home.type, "joint");
+  EXPECT_EQ(home.target, std::vector<double>{0});
+  EXPECT_DOUBLE_EQ(home.tolerance, .02);
+  EXPECT_TRUE(pick.last_pick());
+}
+
+TEST_F(ApproachFixture, PickStopsWithCupGraspEmptyAfterThreeRegrasps) {
+  tcp_for_refinement("left");
+  initial_pose_at_zero();
+  PickCupConfig pc = test_pick_config();
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 300 && pick.running(); ++i) {
+    feedback(.8); // Every close finds no cup.
+    observe("head");
+    complete();
+    pick.tick();
+  }
+  EXPECT_EQ(pick.result().state, "FAILED");
+  EXPECT_EQ(pick.result().code, "CUP_GRASP_EMPTY");
+  EXPECT_EQ(pick.result().detail.rfind("Grasp 4 empty: ", 0), 0u) << pick.result().detail;
+  const auto names = step_names(executor);
+  EXPECT_EQ(std::count(names.begin(), names.end(), "PICK_CLOSE"), 4);
+  EXPECT_EQ(std::count(names.begin(), names.end(), "PICK_RECOVER_HOME"), 4);
+  EXPECT_EQ(names.back(), "PICK_RECOVER_HOME");
+  EXPECT_FALSE(pick.last_pick());
 }
 
 TEST_F(ApproachFixture, PickContinuousFallsBackWhenTheExecutorRefusesTheBundle) {
@@ -2369,6 +2582,7 @@ TEST_F(ApproachFixture, PickContinuousFallsBackWhenTheExecutorRefusesTheBundle) 
 
 TEST_F(ApproachFixture, PickLiftFallsBackToLinWhenRejectedBeforeMotion) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2399,6 +2613,7 @@ TEST_F(ApproachFixture, PickLiftFallsBackToLinWhenRejectedBeforeMotion) {
 
 TEST_F(ApproachFixture, PickLiftDoesNotFallBackAfterArmMoved) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2491,6 +2706,7 @@ bool right_contact(const moveit_msgs::msg::PlanningScene & s, bool allowed) {
 
 TEST_F(ApproachFixture, PickBlendAllowsReceiverContactThenRunsLiftAndHandoverAsOnePath) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2530,6 +2746,7 @@ TEST_F(ApproachFixture, PickBlendAllowsReceiverContactThenRunsLiftAndHandoverAsO
 
 TEST_F(ApproachFixture, PickBlendWithoutThePlannedLiftEndFails) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2549,6 +2766,7 @@ TEST_F(ApproachFixture, PickBlendWithoutThePlannedLiftEndFails) {
 
 TEST_F(ApproachFixture, PickBlendRejectedBeforeMotionRevokesContactAndLiftsAlone) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -2583,6 +2801,7 @@ TEST_F(ApproachFixture, PickBlendRejectedBeforeMotionRevokesContactAndLiftsAlone
 
 TEST_F(ApproachFixture, PickBlendNotStartedRevokesContactAndLiftsAlone) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   executor.sequence_supported = false; // Nothing starts: the plain lift then falls back to LIN.
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
@@ -2605,6 +2824,7 @@ TEST_F(ApproachFixture, PickBlendNotStartedRevokesContactAndLiftsAlone) {
 
 TEST_F(ApproachFixture, PickBlendFailureAfterMotionStopsWithoutFallback) {
   tcp_for_refinement("left");
+  initial_pose_at_zero();
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -4989,9 +5209,11 @@ TEST_F(CupFixedReplayFixture, PreviewStillReportsTheSweepEndWithoutExecution) {
   EXPECT_NEAR(target.orientation.w, plan->ends.front().orientation.w, 1e-6);
 }
 
-TEST_F(ApproachFixture, PickCancelledDuringObservationDoesNotOpenGripper) {
+TEST_F(ApproachFixture, PickCancelledBeforeOpeningSendsNothing) {
   tcp_for_refinement();
-  shoulder_for_pick();
+  initial_pose_at_zero();
+  arm_joint = .1;
+  feedback(0);
   PickCupConfig pc = test_pick_config();
   PickCupMotion pick(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -5001,6 +5223,28 @@ TEST_F(ApproachFixture, PickCancelledDuringObservationDoesNotOpenGripper) {
   pick.tick();
   EXPECT_EQ(pick.result().state, "CANCELLED");
   EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(ApproachFixture, PickCancelledDuringObservationDoesNotMoveTheArm) {
+  tcp_for_refinement();
+  initial_pose_at_zero();
+  config.observation_timeout = 5;
+  PickCupConfig pc = test_pick_config();
+  PickCupMotion pick(robot, config, pc, *context, executor, scene);
+  std::string reason;
+  ASSERT_TRUE(pick.start("left", "cup", reason, true));
+  for (int i = 0; i < 20 && context->snapshot().phase != "PICK_OBSERVE"; ++i) {
+    feedback(0);
+    complete();
+    pick.tick();
+  }
+  ASSERT_EQ(context->snapshot().phase, "PICK_OBSERVE");
+  pick.cancel();
+  pick.tick();
+  EXPECT_EQ(pick.result().state, "CANCELLED");
+  ASSERT_EQ(executor.steps.size(), 1u);
+  EXPECT_EQ(executor.steps[0].name, "PICK_OPEN");
+  EXPECT_TRUE(scene.scenes.empty());
 }
 
 TEST_F(ApproachFixture, ActionDefaultsToPreviewAndRejectsConcurrentRequests) {

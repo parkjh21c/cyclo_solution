@@ -1,10 +1,19 @@
 #include "demo_1f/motions/pick/pick_cup_motion.hpp"
 #include "demo_1f/motions/initial/initial_pose_motion.hpp"
 #include "demo_1f/runtime/geometry/tcp_roll.hpp"
+#include <string>
 #include <cmath>
+#include <cstdio>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 namespace demo_1f {
+namespace {
+constexpr double initial_pose_wait = 1.0; // s for the arrived arm to read still.
+constexpr double saved_cup_match = .005;  // m: one fresh frame this close to the saved cup is enough.
+constexpr double held_min = .28, held_max = .40; // rad: left fingers on the cup (12-02 l).
+constexpr int max_regrasps = 3;                    // Then CUP_GRASP_EMPTY for the operator.
+} // namespace
+
 PickCupMotion::PickCupMotion(const Config & robot,
     const ApproachConfig & config,
     const PickCupConfig & pick,
@@ -20,6 +29,10 @@ void PickCupMotion::reset() {
   handover_steps_.clear();
   handover_receiver_.clear();
   continued_ = false;
+  saved_cup_.reset();
+  near_frame_.reset();
+  grasps_ = 0;
+  empty_grasp_.clear();
 }
 
 bool PickCupMotion::continue_into(std::vector<Step> handover_steps, std::string receiver) {
@@ -140,6 +153,103 @@ void PickCupMotion::step_by_step(const std::string & why) {
   apply_scene("PICK_STEP_SCENE"); // Restore cup/finger checks before the separate PTP.
 }
 
+void PickCupMotion::begin_attempt() {
+  std::string away;
+  if (!arm_at_initial_pose(robot_, context_, arm_, away)) {
+    result_.detail = away;
+    if (elapsed(phase_started_) > initial_pose_wait) {
+      fail("CUP_NOT_FOUND", away + "; the cup is measured only there, run menu 1 first");
+    }
+    return;
+  }
+  last_pick_.reset(); // A real attempt invalidates the old place target; a refusal does not.
+  attempt_started_ = Clock::now();
+  std::string reason;
+  double position_error = 0;
+  geometry_msgs::msg::PoseStamped saved;
+  if (observer_.poll(cup_id_, saved, position_error, reason)) saved_cup_ = saved.pose.position;
+  near_frame_.reset();
+  open_gripper();
+}
+
+void PickCupMotion::watch_frame() {
+  if (!saved_cup_) return;
+  geometry_msgs::msg::PoseStamped frame;
+  std::string reason;
+  if (!observer_.poll_frame(cup_id_, frame, reason, attempt_started_)) return;
+  const auto & p = frame.pose.position;
+  // The newest valid frame decides: a far one sends the pick back to the 3-sample track.
+  if (std::hypot(p.x - saved_cup_->x, p.y - saved_cup_->y) <= saved_cup_match) {
+    near_frame_ = frame;
+  } else {
+    near_frame_.reset();
+  }
+}
+
+void PickCupMotion::observe() {
+  std::string reason;
+  double position_error = 0;
+  const auto after = execute_ ? std::optional<TimePoint>(attempt_started_) : std::nullopt;
+  if (execute_) watch_frame();
+  const bool one_frame = near_frame_.has_value();
+  if (one_frame) {
+    estimated_cup_pose_ = *near_frame_;
+  } else if (!observer_.poll(cup_id_, estimated_cup_pose_, position_error, reason, after)) {
+    result_.detail = reason;
+    if (elapsed(phase_started_) > config_.observation_timeout) {
+      fail("CUP_NOT_FOUND", reason);
+    }
+    return;
+  }
+  body_ = estimated_cup_pose_.pose;
+  // Fixed heading, whatever the start pose.
+  const double yaw = pick_.approach_yaw_deg * M_PI / 180;
+  auto rim = body_.position;
+  rim.z += config_.cup_height / 2;
+  pregrasp_ = cup_grasp_pose(rim, config_.cup_height, pick_, yaw);
+  pregrasp_.position.x -= pick_.stand_off * std::cos(yaw);
+  pregrasp_.position.y -= pick_.stand_off * std::sin(yaw);
+  approach_target_.header = estimated_cup_pose_.header;
+  approach_target_.pose = pregrasp_;
+  if (!execute_) {
+    result_.state = "SUCCEEDED";
+    result_.sequence_completed = true;
+    result_.detail = "Pregrasp preview; BODY assumed cup middle; IK/path not verified; "
+                     "insert, close and lift are not previewed";
+    return;
+  }
+  log_observation(one_frame ? "1 frame near the saved cup" : "3-sample track");
+  apply_scene();
+}
+
+void PickCupMotion::log_observation(const char * how) const {
+  const auto & p = body_.position;
+  char shift[48] = "no saved cup before";
+  if (saved_cup_) {
+    std::snprintf(shift, sizeof(shift), "%.1f mm from the saved one",
+        1000 * std::hypot(p.x - saved_cup_->x, p.y - saved_cup_->y));
+  }
+  RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"),
+      "Pick cup measured again (%s): %s, image age %.2f s, %.2f s after the start (waited %.2f s)",
+      how, shift, (context_.now() - rclcpp::Time(estimated_cup_pose_.header.stamp)).seconds(),
+      elapsed(attempt_started_), elapsed(phase_started_));
+}
+
+void PickCupMotion::approach_cup() {
+  if (!capture_arm_joints()) return;
+  std::string away;
+  if (pick_.continuous_insert && !pick_.stop_at_pregrasp &&
+      arm_at_initial_pose(robot_, context_, arm_, away)) {
+    prepare_continuous();
+    return;
+  }
+  if (pick_.continuous_insert && !pick_.stop_at_pregrasp) {
+    RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"),
+        "Pick uses separate steps: %s", away.c_str());
+  }
+  move("PICK_PREGRASP", pregrasp_);
+}
+
 bool PickCupMotion::open_gripper() {
   Step s;
   s.name = "PICK_OPEN";
@@ -152,6 +262,85 @@ bool PickCupMotion::open_gripper() {
   s.acceleration_scale = config_.gripper_acceleration;
   phase(s.name);
   return execute_step(s);
+}
+
+bool PickCupMotion::grip_held() {
+  const auto logger = rclcpp::get_logger("handover_demo.cup");
+  const auto & name = robot_.arms.at(arm_).gripper_joint;
+  const auto snapshot = context_.snapshot();
+  const auto joint = snapshot.joints.find(name);
+  ++grasps_;
+  std::string why;
+  if (joint == snapshot.joints.end()) {
+    why = "angle unknown (no " + name + " feedback)";
+  } else {
+    const double angle = joint->second.position;
+    const double velocity = joint->second.velocity.value_or(NAN);
+    char text[96];
+    std::snprintf(text, sizeof(text), "angle %.3f rad, velocity %.3f", angle, velocity);
+    if (angle > held_max) {
+      why = std::string(text) + " above the held range";
+    } else {
+      // Below the range: fingers cannot pass the cup; logged, not recovered.
+      if (angle < held_min) {
+        RCLCPP_WARN(logger, "Pick grip %s below held %.2f-%.2f", text, held_min, held_max);
+      } else {
+        RCLCPP_INFO(logger, "Pick grip %s (held %.2f-%.2f)", text, held_min, held_max);
+      }
+      return true;
+    }
+  }
+  empty_grasp_ = "Grasp " + std::to_string(grasps_) + " empty: " + why;
+  result_.detail = empty_grasp_;
+  RCLCPP_WARN(logger, "Pick %s; open, back out, initial pose%s", empty_grasp_.c_str(),
+      grasps_ > max_regrasps ? ", then CUP_GRASP_EMPTY" : ", then grasp again");
+  return false;
+}
+
+void PickCupMotion::recover() {
+  Step s;
+  s.name = "PICK_RECOVER_OPEN";
+  s.type = "gripper";
+  s.arm = arm_;
+  s.target = {0.0};
+  s.duration = 1.0;
+  s.timeout = 8;
+  s.velocity_scale = config_.gripper_scale;
+  s.acceleration_scale = config_.gripper_acceleration;
+  phase(s.name);
+  execute_step(s);
+}
+
+void PickCupMotion::recover_home() {
+  std::string reason;
+  const auto home = initial_arm_target(robot_, arm_, reason);
+  if (!home) {
+    fail("PICK_RECOVERY_FAILED", "PICK_RECOVER_HOME: " + reason);
+    return;
+  }
+  Step s;
+  s.name = "PICK_RECOVER_HOME";
+  s.type = "joint";
+  s.arm = arm_;
+  s.target = home->joints;
+  s.tolerance = home->tolerance; // Arrival passes the next attempt's initial-pose check.
+  s.planning_tolerance = .0005;
+  s.velocity_scale = pick_.speed;
+  s.acceleration_scale = pick_.acceleration;
+  s.timeout = 45;
+  phase(s.name);
+  execute_step(s);
+}
+
+void PickCupMotion::after_recovery() {
+  if (grasps_ > max_regrasps) {
+    fail("CUP_GRASP_EMPTY", empty_grasp_ + "; " + std::to_string(grasps_) +
+        " grasps empty, arm at the initial pose, gripper open");
+    return;
+  }
+  // Fresh measurement and the same pick again; the handover steps stay.
+  direct_failure_.clear();
+  phase("PICK_APPROACH");
 }
 
 bool PickCupMotion::close_gripper() {
@@ -450,44 +639,18 @@ void PickCupMotion::tick() {
     return;
   }
   if (phase_ == "PICK_APPROACH") {
-    if (execute_) {
-      last_pick_.reset(); // A real attempt invalidates the old place target; a preview does not.
-    }
     const auto error = pick_.validate(config_.cup_height);
     if (!error.empty()) {
       fail("PICK_CONFIG_INVALID", error);
-      return;
+    } else if (execute_) {
+      begin_attempt();
+    } else {
+      phase("PICK_OBSERVE");
     }
-    phase("PICK_OBSERVE");
+    if (phase_ != "PICK_OBSERVE") return;
   }
   if (phase_ == "PICK_OBSERVE") {
-    std::string reason;
-    double position_error = 0;
-    if (!observer_.poll(cup_id_, estimated_cup_pose_, position_error, reason)) {
-      result_.detail = reason;
-      if (elapsed(phase_started_) > config_.observation_timeout) {
-        fail("CUP_NOT_FOUND", reason);
-      }
-      return;
-    }
-    body_ = estimated_cup_pose_.pose;
-    // Fixed heading: the same grasp from the initial pose or right after release.
-    const double yaw = pick_.approach_yaw_deg * M_PI / 180;
-    auto rim = body_.position;
-    rim.z += config_.cup_height / 2;
-    pregrasp_ = cup_grasp_pose(rim, config_.cup_height, pick_, yaw);
-    pregrasp_.position.x -= pick_.stand_off * std::cos(yaw);
-    pregrasp_.position.y -= pick_.stand_off * std::sin(yaw);
-    approach_target_.header = estimated_cup_pose_.header;
-    approach_target_.pose = pregrasp_;
-    if (!execute_) {
-      result_.state = "SUCCEEDED";
-      result_.sequence_completed = true;
-      result_.detail = "Pregrasp preview; BODY assumed cup middle; IK/path not verified; "
-                       "insert, close and lift are not previewed";
-    } else {
-      apply_scene();
-    }
+    observe();
     return;
   }
   std::string health;
@@ -516,7 +679,7 @@ void PickCupMotion::tick() {
       return;
     }
     if (phase_ == "PICK_SCENE") {
-      open_gripper();
+      approach_cup();
     } else if (phase_ == "PICK_CONTACT_SCENE") {
       linear("PICK_INSERT", insert_);
     } else if (phase_ == "PICK_CONTINUOUS_SCENE") {
@@ -535,6 +698,7 @@ void PickCupMotion::tick() {
     }
     return;
   }
+  if (phase_ == "PICK_OPEN") watch_frame(); // Invalid frames overwrite the cache: look every tick.
   if (moving_) {
     const auto r = executor_.result();
     if (r.state == ExecutionState::Running || r.state == ExecutionState::Cancelling) {
@@ -578,19 +742,7 @@ void PickCupMotion::tick() {
     }
     result_.last_completed_step = phase_;
     if (phase_ == "PICK_OPEN") {
-      if (capture_arm_joints()) {
-        std::string away;
-        if (pick_.continuous_insert && !pick_.stop_at_pregrasp &&
-            arm_at_initial_pose(robot_, context_, arm_, away)) {
-          prepare_continuous();
-        } else {
-          if (pick_.continuous_insert && !pick_.stop_at_pregrasp) {
-            RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"),
-                "Pick uses separate steps: %s", away.c_str());
-          }
-          move("PICK_PREGRASP", pregrasp_);
-        }
-      }
+      phase("PICK_OBSERVE"); // Measured while opening; usually already there.
     } else if (phase_ == "PICK_CLEAR") {
       linear("PICK_LOWER", pregrasp_);
     } else if (phase_ == "PICK_PREGRASP" || phase_ == "PICK_LOWER") {
@@ -602,7 +754,17 @@ void PickCupMotion::tick() {
     } else if (phase_ == "PICK_INSERT" || phase_ == "PICK_CONTINUOUS") {
       close_gripper();
     } else if (phase_ == "PICK_CLOSE") {
-      attach_cup();
+      if (grip_held()) {
+        attach_cup();
+      } else {
+        recover();
+      }
+    } else if (phase_ == "PICK_RECOVER_OPEN") {
+      linear("PICK_RECOVER_BACK", pregrasp_); // The insert line, reversed.
+    } else if (phase_ == "PICK_RECOVER_BACK") {
+      recover_home();
+    } else if (phase_ == "PICK_RECOVER_HOME") {
+      after_recovery();
     } else if (phase_ == "PICK_TO_HANDOVER") {
       finish_blend();
     } else if (phase_ == "PICK_LIFT") {

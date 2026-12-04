@@ -1,4 +1,5 @@
 #include "demo_1f/motions/initial/initial_pose_motion.hpp"
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <utility>
@@ -6,6 +7,24 @@
 namespace demo_1f {
 namespace {
 const char * const sequence_detail = "Moving arms, head and lift to the DYNAMIXEL observation pose";
+
+// Joint -> last target and tolerance in the initial_pose sequence.
+std::map<std::string, std::pair<double, double>> initial_targets(const Config & config) {
+  std::map<std::string, std::pair<double, double>> targets;
+  const auto sequence = config.motion_sequences.find("initial_pose");
+  if (sequence == config.motion_sequences.end()) return targets;
+  for (const auto & step : sequence->second.steps) {
+    std::vector<std::string> names;
+    if (step.type == "joint_group") names = step.joint_names;
+    else if (step.type == "joint" && config.arms.count(step.arm)) {
+      names = config.arms.at(step.arm).joints;
+    }
+    for (size_t i = 0; i < names.size() && i < step.target.size(); ++i) {
+      targets[names[i]] = {step.target[i], step.tolerance};
+    }
+  }
+  return targets;
+}
 } // namespace
 
 bool InitialPoseMotion::is_ready_to_start(std::string & reason) const {
@@ -37,17 +56,7 @@ bool arm_at_initial_pose(const Config & config, const RobotContext & context,
     reason = "Initial pose or arm not configured: " + arm;
     return false;
   }
-  std::map<std::string, std::pair<double, double>> targets; // Joint -> last target, tolerance.
-  for (const auto & step : sequence->second.steps) {
-    std::vector<std::string> names;
-    if (step.type == "joint_group") names = step.joint_names;
-    else if (step.type == "joint" && config.arms.count(step.arm)) {
-      names = config.arms.at(step.arm).joints;
-    }
-    for (size_t i = 0; i < names.size() && i < step.target.size(); ++i) {
-      targets[names[i]] = {step.target[i], step.tolerance};
-    }
-  }
+  const auto targets = initial_targets(config);
   auto names = side->second.joints;
   if (targets.count("lift_joint")) names.push_back("lift_joint"); // The lift carries both arms.
   const auto snapshot = context.snapshot();
@@ -70,6 +79,27 @@ bool arm_at_initial_pose(const Config & config, const RobotContext & context,
   }
   reason.clear();
   return true;
+}
+
+std::optional<ArmTarget> initial_arm_target(
+    const Config & config, const std::string & arm, std::string & reason) {
+  const auto side = config.arms.find(arm);
+  if (side == config.arms.end()) {
+    reason = "Unknown arm: " + arm;
+    return std::nullopt;
+  }
+  const auto targets = initial_targets(config);
+  ArmTarget out{{}, INFINITY};
+  for (const auto & name : side->second.joints) {
+    const auto target = targets.find(name);
+    if (target == targets.end()) {
+      reason = "No initial pose target for " + name;
+      return std::nullopt;
+    }
+    out.joints.push_back(target->second.first);
+    out.tolerance = std::min(out.tolerance, target->second.second);
+  }
+  return out;
 }
 
 bool InitialPoseMotion::start(std::string & reason) {

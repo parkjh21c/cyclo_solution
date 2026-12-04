@@ -11,9 +11,12 @@ struct PickRecord {
   std::vector<double> lifted_joints;         // Arm joints after the lift, in config order.
 };
 
-// Side grasp: PTP pregrasp (or clear + lower) -> insert -> close -> attach -> lift.
-// continuous_insert, from the initial pose: initial -> pregrasp -> insert as one smoothed joint
-// path; the separate steps when not at the initial pose or when rejected before motion.
+// Side grasp from the initial pose only: open -> observe (image after the start) -> PTP pregrasp
+// (or clear + lower) -> insert -> close -> attach -> lift. Refused elsewhere before opening.
+// Observe: one fresh frame within 5 mm of the saved cup, else the 3-sample track.
+// Empty grasp: open -> back out -> initial pose -> again; 3 regrasps, then CUP_GRASP_EMPTY.
+// continuous_insert: initial -> pregrasp -> insert as one smoothed joint path; the separate
+// steps when rejected before motion.
 // continue_into (demo): receiver contact scene, then lift + handover steps as one path;
 // rejected before motion -> contact revoked and the plain lift.
 // Preview never moves.
@@ -48,8 +51,17 @@ private:
   void prepare_continuous();
   void start_continuous();
   void step_by_step(const std::string & why); // Fallback before motion; why joins the failure.
+  void begin_attempt(); // Waits briefly for the initial pose, then opens; refuses elsewhere.
+  void observe();       // Preview: the saved cup. Execution: only an image after the start.
+  void watch_frame();   // Keeps the newest fresh frame near the saved cup.
+  void log_observation(const char * how) const;
+  void approach_cup();
   bool open_gripper();
   bool close_gripper();
+  bool grip_held();       // After PICK_CLOSE: above 0.40 rad or unknown is empty.
+  void recover();         // Empty: open -> back out the insert line -> initial pose.
+  void recover_home();
+  void after_recovery(); // Grasp again, or CUP_GRASP_EMPTY after max_regrasps.
   bool apply_scene(const std::string & name = "PICK_SCENE");
   bool allow_contact(const std::string & name = "PICK_CONTACT_SCENE");
   bool attach_cup();
@@ -69,6 +81,9 @@ private:
   void finish_approach();
   geometry_msgs::msg::Pose pregrasp_, body_, insert_;
   std::map<std::string, double> start_joints_; // Arm joints before a move with a fallback.
+  TimePoint attempt_started_; // The arm was at the initial pose: older cup images are refused.
+  std::optional<geometry_msgs::msg::Point> saved_cup_; // Cup known before this attempt.
+  std::optional<geometry_msgs::msg::PoseStamped> near_frame_; // Fresh frame near saved_cup_.
   std::string direct_failure_;                  // Kept for the fallback failure message.
   geometry_msgs::msg::Pose grasp_tcp_;          // Measured TCP when the lift starts.
   geometry_msgs::msg::Pose lift_target_;        // Lift end; the LIN fallback reuses it.
@@ -76,6 +91,8 @@ private:
   std::vector<Step> handover_steps_;            // continue_into(); empty: plain lift.
   std::string handover_receiver_;
   bool continued_{false};                       // The last pick ran the handover steps.
+  int grasps_{0};                               // Grasps closed in this run.
+  std::string empty_grasp_;                     // Last empty-grasp reason (failure detail).
   std::optional<PickRecord> last_pick_;
   // Lifted joints: given (planned lift end) or measured now.
   void record_pick(const std::optional<std::vector<double>> & lifted = std::nullopt);
