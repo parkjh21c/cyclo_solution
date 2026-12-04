@@ -20,6 +20,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ObjectObservation.msg"
   "msg/ObjectObservationArray.msg"
   "msg/PixelObservation.msg"
+  "srv/CheckGrasp.srv"
   "srv/SelectPixel.srv"
   DEPENDENCIES builtin_interfaces std_msgs
 )

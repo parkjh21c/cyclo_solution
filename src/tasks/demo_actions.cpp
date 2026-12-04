@@ -345,6 +345,7 @@ std::string TaskManager::send_pick_goal(bool hold) {
     demo_faulted_ = true;
     return "An earlier pick request has no confirmed final stop";
   }
+  drop_grasp_check(); // A new pick: the old grasp no longer matters.
   const auto request = std::make_shared<PickRequestContext>(
       PickRequestId{demo_run_id_, next_request_identity()});
   request->owned = !hold;
@@ -920,6 +921,7 @@ void TaskManager::tick_demo() {
           enter_demo_stage("PICK_DYNAMIXEL");
         } else if (demo_stage_ == "PICK_DYNAMIXEL") {
           demo_basket_ = BasketVerdict::HasCell;
+          start_grasp_check(); // Logged only.
           enter_demo_stage("HANDOVER");
           if (demo_pick_only_) {
             finish_demo(true, "", "Pick complete; resume continues with handover", true);

@@ -23,6 +23,7 @@ public:
   void observe_joints(const sensor_msgs::msg::JointState & message);
   bool joint_fresh(const JointObservation & joint) const;
   bool is_gripper_joint(const std::string & name) const;
+  std::optional<double> gripper_position(const std::string & arm) const; // Fresh feedback only.
   bool joint_ready_for_motion(const std::string & name,
       const JointObservation & joint, std::string & reason,
       bool normal_completion = false) const;

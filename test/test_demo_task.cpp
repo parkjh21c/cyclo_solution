@@ -20,6 +20,7 @@ public:
   static std::string detail(const TaskManager & manager) { return manager.demo_detail_; }
   static double side_seconds(const TaskManager & manager) { return manager.side_return_seconds_; }
   static double left_seconds(const TaskManager & manager) { return manager.left_return_seconds_; }
+  static std::optional<GraspState> grasp(const TaskManager & manager) { return manager.last_grasp_; }
   static bool side_failed(const TaskManager & manager) { return manager.side_failure_.has_value(); }
   static void feedback(TaskManager & manager, const Request & request,
       ffw_vision_msgs::action::PickDynamixel::Feedback::ConstSharedPtr feedback) {
@@ -454,12 +455,13 @@ protected:
       release_service->send_response(*header, *response);
     }
   }
+  double right_grip = 0;    // Right gripper feedback (rad)
   double head_velocity = 0; // head_joint2 feedback (rad/s)
   void pump() {
     sensor_msgs::msg::JointState joints;
     joints.header.stamp = node->now();
     joints.name = {"left_joint", "right_joint", "left_grip", "right_grip", "head_joint2"};
-    joints.position = {0, 0, 0, 0, 0};
+    joints.position = {0, 0, 0, right_grip, 0};
     joints.velocity = {0, 0, 0, 0, head_velocity};
     context->observe_joints(joints);
     if (basket_seen) {
@@ -849,6 +851,83 @@ TEST_F(DemoTest, PickOnlyCanContinueWithHandover) {
       (std::vector<std::string>{"look_right", "look_middle", "look_left", "look_right",
           "look_left", "look_middle", "look_right", "look_middle", "look_left"}));
 }
+TEST(GraspState, AngleFirstThenDepth) {
+  const GraspLimits limits;
+  EXPECT_EQ(judge_grasp(0.781, 1.0, limits), GraspState::Held);
+  EXPECT_EQ(judge_grasp(0.749, 0.0, limits), GraspState::Empty);  // One finger folded.
+  EXPECT_EQ(judge_grasp(0.999, 0.65, limits), GraspState::Empty); // Closed fingertips look near.
+  EXPECT_EQ(judge_grasp(0.999, std::nullopt, limits), GraspState::Empty);
+  EXPECT_EQ(judge_grasp(0.781, std::nullopt, limits), GraspState::Unknown);
+  EXPECT_EQ(judge_grasp(std::nullopt, 1.0, limits), GraspState::Unknown);
+}
+
+// Menu 2 with a check_grasp answer: the pick result does not depend on it.
+class DemoGraspTest : public DemoTest {
+protected:
+  using Check = ffw_vision_msgs::srv::CheckGrasp;
+  rclcpp::Service<Check>::SharedPtr service;
+  int requests = 0;
+  void serve(double near, double valid, int unmeasured = 0) {
+    service = node->create_service<Check>("/ffw_grasp/right_wrist/check_grasp",
+        [this, near, valid, unmeasured](Check::Request::ConstSharedPtr request, Check::Response::SharedPtr response) {
+          EXPECT_GT(request->not_before.sec, 0);
+          response->measured = ++requests > unmeasured;
+          response->near = near;
+          response->valid = valid;
+        });
+  }
+  std::optional<GraspState> pick_and_check() {
+    auto goal = send("pick");
+    EXPECT_TRUE(goal);
+    if (!goal) return std::nullopt;
+    auto result = client->async_get_result(goal); wait(result);
+    EXPECT_TRUE(result.get().result->success); // Never waits for the check.
+    for (int i = 0; i < 700 && !TaskManagerTestAccess::grasp(*manager); ++i) pump();
+    return TaskManagerTestAccess::grasp(*manager);
+  }
+  void TearDown() override {
+    service.reset();
+    DemoTest::TearDown();
+  }
+};
+
+TEST_F(DemoGraspTest, NearDepthIsHeld) {
+  right_grip = .78;
+  serve(1.0, 1.0);
+  EXPECT_EQ(pick_and_check(), GraspState::Held);
+}
+
+TEST_F(DemoGraspTest, FoldedFingerIsEmpty) {
+  right_grip = .75;
+  serve(0.0, 1.0);
+  EXPECT_EQ(pick_and_check(), GraspState::Empty);
+}
+
+TEST_F(DemoGraspTest, ClosedHandIsEmptyWithoutAsking) {
+  right_grip = .999;
+  serve(1.0, 1.0);
+  EXPECT_EQ(pick_and_check(), GraspState::Empty);
+  EXPECT_EQ(requests, 0);
+}
+
+TEST_F(DemoGraspTest, AsksAgainUntilAFrameIsMeasured) {
+  right_grip = .78;
+  serve(1.0, 1.0, 2);
+  EXPECT_EQ(pick_and_check(), GraspState::Held);
+  EXPECT_EQ(requests, 3);
+}
+
+TEST_F(DemoGraspTest, TooFewDepthPixelsIsUnknown) {
+  right_grip = .78;
+  serve(1.0, 0.2);
+  EXPECT_EQ(pick_and_check(), GraspState::Unknown);
+}
+
+TEST_F(DemoGraspTest, MissingServiceIsUnknown) {
+  right_grip = .78;
+  EXPECT_EQ(pick_and_check(), GraspState::Unknown);
+}
+
 TEST_F(DemoTest, PlaceRetreatPhaseTurnsTheHeadRightBeforeThePlaceEnds) {
   place->last_phase = "PLACE_RETREAT";
   auto goal = send(); ASSERT_TRUE(goal);

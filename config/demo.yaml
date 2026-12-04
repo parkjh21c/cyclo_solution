@@ -4,6 +4,12 @@ handover_demo:
     demo:
       max_retries: 2       # Additional attempts for fresh perception / pre-motion pick planning.
       retry_delay: 1.0     # Seconds before re-acquiring observations.
+      grasp_check: # After PICK_DYNAMIXEL, logged only (2026-12-04 measurements).
+        service: /ffw_grasp/right_wrist/check_grasp
+        empty_angle: 0.96 # rad: empty closes to 0.997-0.999, held 0.74-0.93.
+        min_near: 0.5     # Held 1.00, one finger folded 0.00.
+        min_valid: 0.5    # Fewer depth pixels in the roi = not measured.
+        timeout: 1.0      # s until UNKNOWN.
       pick_timeout: 180.0 # Perception, IK search, close and lift; initialization is a separate stage.
       withdraw_cup: false # true: lift both hands out of the cup after release, before PICK_CUP.
       prepare_pick_during_refine: true # Next pick observes and plans during REFINE_CUP; moves only after it.

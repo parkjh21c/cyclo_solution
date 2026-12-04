@@ -102,7 +102,8 @@ add_library(
   src/motions/pick/pick_cup_motion.cpp
 )
 # TaskManager owns action routing, arbitration and status reporting.
-add_library(demo_tasks SHARED src/tasks/task_manager.cpp src/tasks/cup_actions.cpp src/tasks/demo_actions.cpp)
+add_library(demo_tasks SHARED src/tasks/task_manager.cpp src/tasks/cup_actions.cpp src/tasks/demo_actions.cpp
+  src/tasks/grasp_check.cpp)
 foreach(target demo_runtime demo_motions demo_tasks)
   target_include_directories(
     ${target} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

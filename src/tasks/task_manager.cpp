@@ -32,6 +32,7 @@ TaskManager::TaskManager(rclcpp::Node & node,
   if (!cup_motions_.empty()) {
     setup_cup_servers();
   }
+  setup_grasp_check();
   setup_demo_server();
   timer_ = node.create_wall_timer(std::chrono::milliseconds(20), [this]() {
     tick();
@@ -363,6 +364,7 @@ bool TaskManager::can_shutdown() const {
 
 void TaskManager::tick() {
   maintain_pick_requests();
+  tick_grasp_check();
   if (side_) side_->tick(); // Progresses even when no module runs.
   watch_side();
   if (demo_faulted_) cancel_side_return(); // Fault latch: everything stops.

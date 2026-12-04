@@ -4,6 +4,7 @@ import threading
 import time
 import warnings
 
+from ffw_grasp.grasp_check import grasp_shares, GraspCheckParams
 from ffw_grasp.grasp_planner import (
     add_time, basket_core, boxes_outside, ceiling_stats, fit_basket, GraspParams, in_boxes,
     matrix_to_quat, merge_planes, merge_targets, near_any, object_box, on_plane, pick_target,
@@ -15,6 +16,7 @@ from ffw_vision.depth_stats import color_from_msg, depth_from_msg
 from ffw_vision.input_check import stamp_to_ns
 from ffw_vision.seg_detector import pixel_rays
 from ffw_vision_msgs.msg import ObjectObservation, ObjectObservationArray
+from ffw_vision_msgs.srv import CheckGrasp
 from geometry_msgs.msg import PoseArray, PoseStamped
 import numpy as np
 import rclpy
@@ -192,6 +194,7 @@ class GraspPlannerNode(Node):
         self.declare_parameter('buffered_max_age', 5.0)  # s: reuse frames from before plan, 0 = off
         self.config = load_camera_config(self)
         self.params = declare_dataclass(self, GraspParams())
+        self.check_params = declare_dataclass(self, GraspCheckParams())
         observation_topic = (self.get_parameter('observation_topic').value
                              or f'/ffw_vision/{self.config.camera_id}/object_observations')
         if not self.config.depth_topic or not self.config.camera_info_topic:
@@ -210,6 +213,7 @@ class GraspPlannerNode(Node):
         self.recent = deque(maxlen=max(int(self.frames), 1))  # latest frames, also outside plans
         self.last_end_ns = 0  # node clock at the end of the last plan
         self.depths = {}
+        self.latest_depth = None  # newest depth message, for check_grasp
         self.colors = {}
         self.camera_info = None
         self.rays = None  # (key, rays) cached per CameraInfo
@@ -251,6 +255,8 @@ class GraspPlannerNode(Node):
         self.create_service(Trigger, 'plan', self.on_plan, callback_group=services)
         self.create_service(Trigger, 'skip_last', self.on_skip_last, callback_group=services)
         self.create_service(Trigger, 'clear_skips', self.on_clear_skips, callback_group=services)
+        # beside a plan: it only reads the latest depth
+        self.create_service(CheckGrasp, 'check_grasp', self.on_check_grasp, callback_group=inputs)
         self.get_logger().info(
             f'planning from {observation_topic} into {self.base_frame} for '
             f'{self.end_effector_frame} with {self.params} on {self.config}')
@@ -259,6 +265,7 @@ class GraspPlannerNode(Node):
         self.camera_info = msg
 
     def on_depth(self, msg):
+        self.latest_depth = msg
         self.store(self.depths, msg)
 
     def on_color(self, msg):
@@ -367,6 +374,24 @@ class GraspPlannerNode(Node):
         self.skips = []
         response.success = True
         response.message = '0 skipped'
+        return response
+
+    def on_check_grasp(self, request, response):
+        """Near share of the hand's depth roi in the latest frame; the caller decides."""
+        depth = self.latest_depth
+        if depth is None:
+            response.message = 'no depth yet'
+            return response
+        response.stamp = depth.header.stamp
+        if stamp_to_ns(depth.header.stamp) < stamp_to_ns(request.not_before):
+            response.message = 'no depth frame since the request time'
+            return response
+        try:
+            response.near, response.valid = grasp_shares(
+                depth_from_msg(depth, self.depth_scale), self.check_params)
+            response.measured = True
+        except ValueError as error:
+            response.message = str(error)
         return response
 
     def plan(self, frames):

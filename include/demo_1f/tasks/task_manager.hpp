@@ -4,7 +4,9 @@
 #include "demo_1f/action/run_demo.hpp"
 #include "demo_1f/core/head_command_port.hpp"
 #include "demo_1f/core/side_motion_port.hpp"
+#include "demo_1f/tasks/grasp_state.hpp"
 #include <ffw_vision_msgs/action/pick_dynamixel.hpp>
+#include <ffw_vision_msgs/srv/check_grasp.hpp>
 #include "demo_1f/motions/common/cup_motion.hpp"
 #include "demo_1f/motions/handover/handover_motion.hpp"
 #include "demo_1f/motions/initial/initial_pose_motion.hpp"
@@ -133,6 +135,26 @@ private:
   void on_pick_release_response(const PickRequest & request,
       std_srvs::srv::Trigger::Response::SharedPtr response);
   void poll_pick_release(const PickRequest & request);
+  // Right-hand grasp after a pick: logged only, no stage uses it yet. Never blocks.
+  using CheckGrasp = ffw_vision_msgs::srv::CheckGrasp;
+  struct GraspCheck {
+    rclcpp::Time not_before; // The pick result: the hand has closed and lifted.
+    TimePoint started{}, sent{};
+    bool waiting{false};
+    int requests{0};
+    std::int64_t request_id{0};
+    rclcpp::Client<CheckGrasp>::SharedFuture future;
+    std::string reason{"not asked yet"}; // Why the depth is not measured.
+  };
+  void setup_grasp_check();
+  void start_grasp_check();
+  void tick_grasp_check();
+  void drop_grasp_check();
+  rclcpp::Client<CheckGrasp>::SharedPtr grasp_client_;
+  GraspLimits grasp_limits_;
+  double grasp_min_valid_{0.5}, grasp_timeout_{1.0};
+  std::optional<GraspCheck> grasp_check_;
+  std::optional<GraspState> last_grasp_; // Result of the last finished check.
   void setup_demo_server();
   void tick_demo();
   void start_demo_stage();
