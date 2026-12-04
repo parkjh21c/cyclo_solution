@@ -7,7 +7,7 @@ still_window seconds.
 from collections import deque
 
 INITIAL_ARM = [1.05, 0.0, 0.0, -2.27, 0.0, 0.35, 0.0]  # config/demo.yaml observe_robot
-INITIAL_LIFT = -0.1
+INITIAL_LIFT = -0.075
 LIFT_JOINT = "lift_joint"
 
 

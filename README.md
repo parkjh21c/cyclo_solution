@@ -15,7 +15,7 @@ MoveIt에서 손에 붙은 컵 모델(`demo_place_cup`)을 떼고 삭제합니�
 책상 위에 장애물로 등록된 컵은 그대로 둡니다. 재시작 없이 다시 실행할 수 있습니다.
 놓기 뒤 손 빼기(`WITHDRAW_CUP`)는 기본으로 끕니다. `config/demo.yaml`의 `demo.withdraw_cup: true`로 켭니다.
 `PICK_CUP`은 동작 전 실패인 `CUP_NOT_FOUND`만 자동 재시도합니다.
-초기 자세는 `config/demo.yaml`에서 설정하며 헤드는 0.69rad, 리프트는 -0.1m입니다.
+초기 자세는 `config/demo.yaml`에서 설정하며 헤드는 0.69rad, 리프트는 -0.075m입니다(2026-12-04 책상 74.5cm로 -0.1에서 변경).
 픽 재시도나 중간 단계 재개 때 완료한 초기 자세 이동은 반복하지 않습니다.
 `ai_worker`의 인식·파지·해석 IK 코드는 `modules/dynamixel_pick/`에 포함되어 있습니다.
 빌드, 인식 의존성, 실행 및 복구 방법은 [통합 데모 설명](docs/dynamixel_demo.md)을 참고하세요.
@@ -294,7 +294,7 @@ ros2 launch demo_1f perception.launch.py config:=/demo_config/perception.yaml
 탁자 높이를 알고 컵이 서 있다는 가정입니다. 검은 몸통의 depth 누락에 영향받지 않도록 입구만 사용합니다.
 
 1. depth를 촬영 시점 TF로 `base_link`에 변환합니다.
-2. 탁자(`table_z` 0.725m) 위 2cm~컵 높이+5.5cm, 작업 영역 `[x0,x1,y0,y1]` 안의 점을 연결 영역으로 나눕니다.
+2. 탁자(`table_z` 0.750m) 위 2cm~컵 높이+5.5cm, 작업 영역 `[x0,x1,y0,y1]` 안의 점을 연결 영역으로 나눕니다.
 3. 크기·높이가 컵에 맞는 영역이 정확히 하나일 때 상단 1.5cm 띠에 원을 맞춥니다.
 4. 3개 프레임의 중심이 8mm 이내이면 `/perception/wrist_cup`에 `source=wrist_left_init`, BODY로 발행합니다.
 
@@ -327,9 +327,10 @@ MoveIt PlanningScene에 고정 박스 `demo_table`을 한 번 등록합니다. �
 
 | 항목 | 값 |
 |---|---|
-| 박스 윗면 | `table_z`(줄자 0.720m) − `top_margin`(0.008m) = 0.712m. 높이는 재지 않습니다 |
+| 박스 윗면 | `table_z`(줄자 0.745m) − `top_margin`(0.008m) = 0.737m. 높이는 재지 않습니다 |
 | 측정값 | 앞 가장자리 x, yaw (로봇 위치가 달라져도 맞춤) |
 | 2026-11-10 측정 | x 0.257~0.258m, yaw +0.7~0.8°, 손목 책상 높이 왼손 +6mm · 오른손 +12mm |
+| 2026-12-04 측정(책상 74.5cm) | x 0.244m, yaw +0.2°, 손목 책상 높이 왼손 +5mm · 오른손 +15mm |
 
 - 결과는 `/wrist_table_init/status`(latched)와 로그에 `TABLE_FIXED: ...` 또는 `TABLE_FAILED: 이유`로 남습니다.
 - 실패하면 박스를 등록하지 않고 초기 자세에 있는 동안 다시 시도합니다. 데모는 박스 없이 진행됩니다.

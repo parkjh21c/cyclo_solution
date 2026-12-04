@@ -500,7 +500,7 @@ handover_demo:
           target:
           - 0.38
           - 0.04
-          - 0.988  # 2026-11-27: was 1.0 (right grasp at cup Z ~120 mm)
+          - 1.013  # 2026-12-04: was 0.988, desk 74.5 cm (+25 mm)
           - 0.5
           - -0.5
           - 0.5
@@ -532,7 +532,7 @@ handover_demo:
           target:
           - 0.384  # 2026-12-04: was 0.38, follows the left hold
           - 0.066022
-          - 0.939235  # 2026-11-27: was 0.947235, left hold 8 mm lower
+          - 0.964235  # 2026-12-04: was 0.939235, desk 74.5 cm (+25 mm)
           - -0.430459
           - -0.430459
           - -0.560986
@@ -562,7 +562,7 @@ handover_demo:
           target:
           - 0.384  # 2026-12-04: was 0.38, follows the left hold
           - -0.058978  # 2026-11-27: was -0.053978; 5 mm deeper (menu 7 right grip pulls the cup toward -y)
-          - 0.939235  # 2026-11-27: was 0.947235, left hold 8 mm lower
+          - 0.964235  # 2026-12-04: was 0.939235, desk 74.5 cm (+25 mm)
           - -0.430459
           - -0.430459
           - -0.560986
@@ -596,7 +596,7 @@ handover_demo:
           target:
           - 0.38
           - -0.16
-          - 0.988  # 2026-11-27: was 1.0, same height as the menu 7 insert
+          - 1.013  # 2026-12-04: was 0.988, desk 74.5 cm (+25 mm)
           - 0.5
           - -0.5
           - 0.5

@@ -184,7 +184,7 @@ ros2 action send_goal /run_demo demo_1f/action/RunDemo \
 
 ## Sequence and recovery
 
-1. INITIALIZE_ROBOT: open the grippers, then move both arms, lift (-0.1 m) and head
+1. INITIALIZE_ROBOT: open the grippers, then move both arms, lift (-0.075 m; -0.1 before the 74.5 cm desk, 2026-12-04) and head
    ([0.69, 0] rad) together in one MoveIt plan to the basket observation pose.
    There is no folded-arm waypoint or intermediate lift height.
    Targets in `config/demo.yaml` follow the ai_worker custom initial positions;

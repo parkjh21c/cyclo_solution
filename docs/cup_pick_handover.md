@@ -68,7 +68,7 @@ HANDOVER_CUP → CUP_HANDOVER_GRASP (receiver_close부터) → DETACH/ATTACH →
 |---|---|---|
 | `cup_right_to_left` | `receiver_open`(왼손 열기 확인) | 시퀀스가 비면 안 되므로 둔 단계 |
 | (`CUP_CONTACT_SCENE`) | 왼손 손가락·손바닥과 컵의 접촉 허용 | 같음 |
-| `cup_right_to_left_grasp` | `cup_insert`(왼손 LIN, 0.38 −0.054 0.947) → `receiver_close`(0.8) | `cup_retreat`의 반대 |
+| `cup_right_to_left_grasp` | `cup_insert`(왼손 LIN, 0.384 −0.059 0.964) → `receiver_close`(0.8) | `cup_retreat`의 반대 |
 | (`CUP_DETACH`, `CUP_ATTACH`) | 컵 모델을 오른손에서 왼손으로 | 같음 |
 | `cup_right_to_left_release` | `giver_release` → `cup_retreat`(오른손 LIN 20 cm 뒤) → `giver_via` → `giver_home` | `cup_insert`의 반대, 이어서 초기 자세로 |
 
@@ -202,9 +202,9 @@ ros2 param set /handover_demo pour_fixed.enabled true
 | 항목 | 값 | 근거 |
 |---|---|---|
 | 왼손 잡는 자세 | 방향 0°, 손끝 15° 아래, 컵 바닥 + 7.5 cm, 패드 중심이 컵 축을 2.5 cm 지남 | 수평(0°)이면 팔이 닿지 않음. 10~20° 기울이면 yaw −45°~+30°에서 모두 IK 가능 |
-| 넘김 지점 | base_link x 0.38, y 0.0, 컵 바닥 z 0.88 | 후보 12곳이 모두 통과해서 여유가 큰 가운데 값 |
+| 넘김 지점 | base_link x 0.38, y 0.0, 컵 바닥 z 0.88(2026-12-04 책상 74.5cm로 0.905) | 후보 12곳이 모두 통과해서 여유가 큰 가운데 값 |
 | 왼손 넘김 자세 | 방향 −90°, 15° 기울임, 7.5 cm(2026-11-27: 메뉴 6 `grasp_height` 0.075, 자세 8 mm 낮춤) | 컵을 든 채 수직축으로만 90° 돌림(컵은 계속 세워짐) |
-| 오른손 | 방향 +90°, 수평, 컵 바닥 + 12.4 cm(2026-11-27: z 0.988), 패드 중심이 컵 축을 1 cm 지남 | 2.5 cm는 `receiver_close`에서 충돌 판정 |
+| 오른손 | 방향 +90°, 수평, 컵 바닥 + 12.4 cm(2026-12-04: z 1.013, 책상 74.5cm), 패드 중심이 컵 축을 1 cm 지남 | 2.5 cm는 `receiver_close`에서 충돌 판정 |
 | 오른손 대기 | 잡는 위치 20 cm 뒤 | 12 cm는 경로가 컵·왼손과 충돌, 25 cm는 관절 7이 한계값, 30 cm 이상은 IK 없음 |
 | 컵 | 높이 0.135, 바깥 반지름 0.0425(안 0.0375, 곧은 컵, 2026-11-30) | `approach.yaml`, `pick.yaml` |
 

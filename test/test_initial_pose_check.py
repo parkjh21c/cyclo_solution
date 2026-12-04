@@ -10,7 +10,7 @@ from initial_pose_check import INITIAL_ARM, InitialPoseCheck, arm_joints  # noqa
 NAMES = arm_joints("right") + ["lift_joint"] + arm_joints("left")
 
 
-def state(right=None, lift=-0.1, left=None):
+def state(right=None, lift=-0.075, left=None):
     return list(right or INITIAL_ARM) + [lift] + list(left or [0.0] * 7)
 
 
