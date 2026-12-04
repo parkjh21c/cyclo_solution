@@ -151,6 +151,7 @@ void TaskManager::setup_demo_server() {
         demo_retries_ = 0;
         demo_retry_wait_ = false;
         demo_stage_active_ = false;
+        forget_empty_grasps(); // A resume may pick the skipped cells again.
         // Run boundary for tools/demo_run_logger.py.
         RCLCPP_INFO(node_.get_logger(), "Demo command %s accepted",
             handle->get_goal()->command.c_str());
@@ -339,7 +340,7 @@ void TaskManager::maintain_pick_requests() {
       }), pick_requests_.end());
 }
 
-std::string TaskManager::send_pick_goal(bool hold) {
+std::string TaskManager::send_pick_goal(bool hold, bool recover, bool skip_last) {
   if (pick_release_pending()) return "An earlier pick release has no processing confirmation";
   if (demo_faulted_ || pick_unsettled()) {
     demo_faulted_ = true;
@@ -358,6 +359,9 @@ std::string TaskManager::send_pick_goal(bool hold) {
   goal.execute = true;
   goal.move_to_observe = false; // Full demo initializes first; pick-only uses the operator's current pose.
   goal.hold_before_motion = hold;
+  goal.recover = recover;
+  goal.skip_last = skip_last;
+  goal.keep_skips = demo_skips_active_;
   rclcpp_action::Client<PickAction>::SendGoalOptions options;
   options.goal_response_callback = [this, request](PickHandle::SharedPtr handle) {
     on_pick_goal_response(request, handle);
@@ -731,6 +735,7 @@ void TaskManager::decide_empty_basket(const std::string & pick_message) {
   demo_cell_seconds_ += elapsed(demo_stage_entered_);
   demo_round_stage_seconds_.clear();
   demo_stage_active_ = false;
+  forget_empty_grasps();
   demo_retries_ = 0;
   enter_demo_stage(demo_withdraw_cup_ && demo_total_rounds_ >= 1 ? "WITHDRAW_CUP" : "PICK_CUP");
   context_.set_phase(demo_stage_, demo_completed_stage_);
@@ -848,6 +853,19 @@ void TaskManager::tick_demo() {
           detail = pick_->release_error + "; " + detail;
         }
         if (!pick_->result->stop_confirmed) code = "STOP_UNCONFIRMED";
+        if (success && !demo_cancel_requested_ && !side_failure_) {
+          if (!pick_->grasp_checked) {
+            pick_->grasp_checked = true;
+            start_grasp_check();
+          }
+          if (grasp_pending()) {
+            done = false;
+            demo_detail_ = "Checking the grasp";
+          } else if (grasp_recover_ && last_grasp_ == GraspState::Empty) {
+            handle_empty_grasp();
+            return;
+          }
+        }
       }
     } else {
       const MotionResult * outcome = nullptr;
@@ -921,7 +939,7 @@ void TaskManager::tick_demo() {
           enter_demo_stage("PICK_DYNAMIXEL");
         } else if (demo_stage_ == "PICK_DYNAMIXEL") {
           demo_basket_ = BasketVerdict::HasCell;
-          start_grasp_check(); // Logged only.
+          forget_empty_grasps();
           enter_demo_stage("HANDOVER");
           if (demo_pick_only_) {
             finish_demo(true, "", "Pick complete; resume continues with handover", true);

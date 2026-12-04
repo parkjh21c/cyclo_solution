@@ -281,6 +281,9 @@ protected:
   int moved_failure_at = 0, stall_pick_at = 0;
   bool stall_pick = false, moved_failure = false, uncertain_stop = false;
   bool withdraw_enabled = false;
+  bool grasp_recover = false;      // demo.grasp_check.recover
+  int plan_fails_after = 0;        // Picks after this many report PICK_PLAN_FAILED (0: none).
+  std::vector<std::string> goals;  // "pick" or "recover", "+skip", "+keep" of every request.
   bool basket_seen = true;  // Wrist observer pose fed on every pump.
   double basket_age = 0;    // s
   int max_rounds = 0;       // 0 keeps the demo.max_cell_rounds default.
@@ -306,6 +309,7 @@ protected:
   void SetUp() override {
     std::vector<rclcpp::Parameter> overrides = {rclcpp::Parameter("demo.retry_delay", .01),
         rclcpp::Parameter("demo.withdraw_cup", withdraw_enabled),
+        rclcpp::Parameter("demo.grasp_check.recover", grasp_recover),
         rclcpp::Parameter("demo.prepare_pick_during_refine", prepare),
         rclcpp::Parameter("demo.independent_return", independent),
         rclcpp::Parameter("demo.left_return_after_refine", left_return),
@@ -389,6 +393,9 @@ protected:
           accepted_pick_ids.push_back(handle->get_goal_id());
           EXPECT_FALSE(handle->get_goal()->move_to_observe);
           const bool hold = handle->get_goal()->hold_before_motion;
+          goals.push_back(std::string(handle->get_goal()->recover ? "recover" : "pick") +
+              (handle->get_goal()->skip_last ? "+skip" : "") +
+              (handle->get_goal()->keep_skips ? "+keep" : ""));
           early_picks += hold;
           if (stall_pick || picks == stall_pick_at) { pending_pick = handle; return; }
           auto result = std::make_shared<Pick::Result>();
@@ -398,6 +405,9 @@ protected:
             result->error_code = "OBJECT_NOT_FOUND";
             result->retryable = true;
             result->motion_started = moved_failure;
+          } else if (plan_fails_after > 0 && picks > plan_fails_after) {
+            result->error_code = "PICK_PLAN_FAILED"; // As ffw_pick with every object skipped.
+            result->retryable = true;
           } else if (picks == moved_failure_at) {
             result->error_code = "EXECUTION_FAILED";
             result->motion_started = true;
@@ -926,6 +936,113 @@ TEST_F(DemoGraspTest, TooFewDepthPixelsIsUnknown) {
 TEST_F(DemoGraspTest, MissingServiceIsUnknown) {
   right_grip = .78;
   EXPECT_EQ(pick_and_check(), GraspState::Unknown);
+}
+
+TEST_F(DemoGraspTest, SwitchOffOnlyLogsAnEmptyGrasp) {
+  right_grip = .75;
+  serve(0.0, 1.0);
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success);
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "pick"})); // The second one ends the rounds.
+}
+
+// demo.grasp_check.recover on: every pick answer comes from nears (the last one repeats).
+class DemoGraspRecoverTest : public DemoGraspTest {
+protected:
+  std::vector<double> nears;
+  void SetUp() override {
+    grasp_recover = true;
+    DemoGraspTest::SetUp();
+    right_grip = .78;
+  }
+  void answer(std::vector<double> values) {
+    nears = std::move(values);
+    service = node->create_service<Check>("/ffw_grasp/right_wrist/check_grasp",
+        [this](Check::Request::ConstSharedPtr, Check::Response::SharedPtr response) {
+          response->measured = true;
+          response->near = nears[std::min<size_t>(requests++, nears.size() - 1)];
+          response->valid = 1.0;
+        });
+  }
+  Demo::Result::SharedPtr run(const std::string & command = "start") {
+    auto goal = send(command);
+    EXPECT_TRUE(goal);
+    if (!goal) return std::make_shared<Demo::Result>();
+    auto result = client->async_get_result(goal); wait(result);
+    return result.get().result;
+  }
+};
+
+TEST_F(DemoGraspRecoverTest, HeldGoesOnToTheHandover) {
+  answer({1.0});
+  EXPECT_TRUE(run()->success);
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "pick"}));
+}
+
+TEST_F(DemoGraspRecoverTest, EmptyRecoversBeforeTheHandover) {
+  cells = 2; // Both picks end as a completed motion; only the second one holds a cell.
+  answer({0.0, 1.0});
+  EXPECT_TRUE(run()->success);
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "recover", "pick"}));
+  EXPECT_EQ(std::count(executor.executed.begin(), executor.executed.end(), "handover_test"), 1);
+  EXPECT_GE(executor.discards, 1);
+}
+
+TEST_F(DemoGraspRecoverTest, ThirdEmptySkipsTheCellUntilOneIsHeld) {
+  cells = 4;
+  answer({0.0, 0.0, 0.0, 1.0});
+  EXPECT_TRUE(run()->success);
+  EXPECT_EQ(goals, (std::vector<std::string>{
+                       "pick", "recover", "recover", "recover+skip+keep", "pick"}));
+  EXPECT_EQ(std::count(executor.executed.begin(), executor.executed.end(), "handover_test"), 1);
+}
+
+TEST_F(DemoGraspRecoverTest, OnlySkippedCellsLeftWaitsForTheOperator) {
+  cells = 9;
+  plan_fails_after = 3;
+  answer({0.0});
+  const auto stopped = run();
+  EXPECT_FALSE(stopped->success);
+  EXPECT_EQ(stopped->error_code, "PICK_PLAN_FAILED");
+  EXPECT_TRUE(stopped->can_resume);
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "recover", "recover", "recover+skip+keep",
+                       "pick+keep", "pick+keep"})); // demo.max_retries keep the skip.
+  EXPECT_TRUE(executor.executed.empty() || executor.executed.back() == "initial_test");
+  plan_fails_after = 0;
+  answer({1.0});
+  cells = cell_picks + 1;
+  goals.clear();
+  EXPECT_TRUE(run("resume")->success);
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "pick"})); // Skips forgotten.
+}
+
+TEST_F(DemoGraspRecoverTest, UnknownGoesOnToTheHandover) {
+  EXPECT_TRUE(run()->success); // No check_grasp service.
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "pick"}));
+}
+
+TEST_F(DemoGraspRecoverTest, PickOnlyReportsEmptyAndStops) {
+  answer({0.0});
+  const auto result = run("pick");
+  EXPECT_FALSE(result->success);
+  EXPECT_EQ(result->error_code, "GRASP_EMPTY");
+  EXPECT_FALSE(result->can_resume);
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick"}));
+}
+
+TEST_F(DemoGraspRecoverTest, CancelDuringTheRecoveryEndsTheDemo) {
+  cells = 9;
+  stall_pick_at = 2;
+  answer({0.0});
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  for (int i = 0; i < 500 && picks < 2; ++i) pump();
+  ASSERT_TRUE(stalled_pick());
+  auto cancel = client->async_cancel_goal(goal); wait(cancel);
+  wait(result);
+  EXPECT_EQ(result.get().result->error_code, "CANCELLED");
+  EXPECT_EQ(goals, (std::vector<std::string>{"pick", "recover"}));
 }
 
 TEST_F(DemoTest, PlaceRetreatPhaseTurnsTheHeadRightBeforeThePlaceEnds) {

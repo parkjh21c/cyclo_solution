@@ -7,7 +7,7 @@ import numpy as np
 class GraspCheckParams:
     """Where a held object shows in the wrist image (camera fixed to the hand)."""
 
-    check_roi: tuple = (122, 110, 145, 135)  # u_min, v_min, u_max, v_max, max exclusive
+    check_roi: tuple = (128, 112, 144, 130)  # u_min, v_min, u_max, v_max, max exclusive
     check_image_size: tuple = (424, 240)  # the roi holds for this image only
     check_near_depth: float = 0.225  # m: held 0.175-0.194, behind it 0.260 or more
 

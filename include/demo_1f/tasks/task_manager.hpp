@@ -116,6 +116,7 @@ private:
     bool hold_requested{false}, holding{false}, held_at_entry{false};
     bool release_wanted{false}, release_sent{false}, release_response_received{false};
     bool release_timed_out{false};
+    bool grasp_checked{false}; // The grasp check of this pick was started.
     bool handover_prepared{false}; // LIFT feedback asked for the handover's first bundle.
     std::string phase{"PICK_STARTING"}, release_error;
     std_srvs::srv::Trigger::Response::SharedPtr release_response;
@@ -135,7 +136,7 @@ private:
   void on_pick_release_response(const PickRequest & request,
       std_srvs::srv::Trigger::Response::SharedPtr response);
   void poll_pick_release(const PickRequest & request);
-  // Right-hand grasp after a pick: logged only, no stage uses it yet. Never blocks.
+  // Right-hand grasp after a pick; never blocks. PICK_DYNAMIXEL waits for it if grasp_recover_.
   using CheckGrasp = ffw_vision_msgs::srv::CheckGrasp;
   struct GraspCheck {
     rclcpp::Time not_before; // The pick result: the hand has closed and lifted.
@@ -150,6 +151,13 @@ private:
   void start_grasp_check();
   void tick_grasp_check();
   void drop_grasp_check();
+  bool grasp_pending() const; // PICK_DYNAMIXEL must wait before it may end.
+  void handle_empty_grasp();  // Recover and pick again, or end a single pick (menu 2).
+  void forget_empty_grasps();
+  bool grasp_recover_{false};      // demo.grasp_check.recover; false: the check is only logged.
+  int grasp_max_retries_{2};       // Recoveries before the cell is skipped.
+  int demo_empty_grasps_{0};       // Consecutive EMPTY picks since the last skip.
+  bool demo_skips_active_{false};  // Skipped cells stay left out of the next picks.
   rclcpp::Client<CheckGrasp>::SharedPtr grasp_client_;
   GraspLimits grasp_limits_;
   double grasp_min_valid_{0.5}, grasp_timeout_{1.0};
@@ -163,7 +171,7 @@ private:
       bool resumable = false);
   void finish_demo_now(bool success, const std::string & code, const std::string & detail,
       bool resumable);
-  std::string send_pick_goal(bool hold); // '' when sent, else why (demo faulted).
+  std::string send_pick_goal(bool hold, bool recover = false, bool skip_last = false); // '' when sent, else why (demo faulted).
   void cancel_pick();
   void prepare_pick();
   void tick_pick_release();

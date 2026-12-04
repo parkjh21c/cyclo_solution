@@ -5,7 +5,7 @@
 
 namespace demo_1f {
 namespace {
-constexpr double request_period = 0.1; // s between check_grasp requests.
+constexpr double request_period = 0.05; // s between check_grasp requests.
 
 std::string shown(const std::optional<double> & value, const char * format) {
   if (!value) return "none";
@@ -23,9 +23,11 @@ void TaskManager::setup_grasp_check() {
   grasp_limits_.min_near = node_.declare_parameter<double>(prefix + "min_near", 0.5);
   grasp_min_valid_ = node_.declare_parameter<double>(prefix + "min_valid", 0.5);
   grasp_timeout_ = node_.declare_parameter<double>(prefix + "timeout", 1.0);
+  grasp_recover_ = node_.declare_parameter<bool>(prefix + "recover", false);
+  grasp_max_retries_ = node_.declare_parameter<int>(prefix + "max_retries", 2);
   if (!(grasp_limits_.empty_angle > 0) || !(grasp_limits_.min_near > 0) ||
       grasp_limits_.min_near > 1 || grasp_min_valid_ < 0 || grasp_min_valid_ > 1 ||
-      !(grasp_timeout_ > 0)) {
+      !(grasp_timeout_ > 0) || grasp_max_retries_ < 0) {
     throw std::invalid_argument("Invalid demo.grasp_check parameters");
   }
   grasp_client_ = node_.create_client<CheckGrasp>(service);
@@ -81,7 +83,8 @@ void TaskManager::tick_grasp_check() {
     check.reason = "no answer";
     return;
   }
-  std::string text = std::string("Grasp check (log only): ") + grasp_state_name(state) +
+  std::string text = std::string(grasp_recover_ ? "Grasp check: " : "Grasp check (log only): ") +
+      grasp_state_name(state) +
       ", gripper " + shown(angle, "%.3f rad") + ", near " + shown(near, "%.2f") + ", valid " +
       shown(valid, "%.2f") + ", " + std::to_string(check.requests) + " request(s), " +
       shown(elapsed(check.started), "%.2f s");
@@ -93,5 +96,40 @@ void TaskManager::tick_grasp_check() {
   }
   last_grasp_ = state;
   drop_grasp_check();
+}
+
+bool TaskManager::grasp_pending() const {
+  if (!grasp_recover_) return false;
+  // The recovery is a new pick request: an open release response would refuse it.
+  return grasp_check_ || (last_grasp_ == GraspState::Empty && pick_release_pending() &&
+      !demo_faulted_);
+}
+
+void TaskManager::forget_empty_grasps() {
+  demo_empty_grasps_ = 0;
+  demo_skips_active_ = false;
+}
+
+void TaskManager::handle_empty_grasp() {
+  motion_.discard_prepared(); // The handover does not follow.
+  if (demo_pick_only_) {
+    finish_demo(false, "GRASP_EMPTY",
+        "Nothing in the right hand after the pick; menu 1 opens it and returns", false);
+    return;
+  }
+  const bool skip = ++demo_empty_grasps_ > grasp_max_retries_;
+  RCLCPP_WARN(node_.get_logger(), "Empty grasp %d of %d: open, observe again and pick%s",
+      demo_empty_grasps_, grasp_max_retries_ + 1, skip ? " another cell (this one is skipped)" : "");
+  if (skip) {
+    demo_empty_grasps_ = 0;
+    demo_skips_active_ = true;
+  }
+  const auto error = send_pick_goal(false, true, skip);
+  if (!error.empty()) {
+    finish_demo(false, "STOP_UNCONFIRMED", error);
+    return;
+  }
+  pick_->stage_started_at = Clock::now(); // demo.pick_timeout counts per request.
+  demo_detail_ = skip ? "Empty grasp: skipping this cell" : "Empty grasp: recovering";
 }
 } // namespace demo_1f

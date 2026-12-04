@@ -26,18 +26,18 @@ class TestGraspShares(unittest.TestCase):
         depth[V0:V1, U0:U1] = 0.267
         self.assertEqual(grasp_shares(depth, PARAMS), (0.0, 1.0))
 
-    def test_half_filled_roi(self):
+    def test_partly_filled_roi(self):
         depth = image()
         depth[V0:V1, U0:U1] = 0.267
-        depth[V0:V0 + 5, U0:U1] = 0.187  # 5 of 25 rows
-        self.assertAlmostEqual(grasp_shares(depth, PARAMS)[0], 0.2)
+        depth[V0:V0 + 5, U0:U1] = 0.187
+        self.assertAlmostEqual(grasp_shares(depth, PARAMS)[0], 5 / (V1 - V0))
 
     def test_missing_depth_lowers_valid_not_near(self):
         depth = image(0.187)
-        depth[V0:V0 + 10, U0:U1] = np.nan  # 10 of 25 rows
+        depth[V0:V0 + 10, U0:U1] = np.nan
         near, valid = grasp_shares(depth, PARAMS)
         self.assertEqual(near, 1.0)
-        self.assertAlmostEqual(valid, 0.6)
+        self.assertAlmostEqual(valid, 1 - 10 / (V1 - V0))
 
     def test_no_depth_at_all(self):
         self.assertEqual(grasp_shares(image(np.nan), PARAMS), (0.0, 0.0))
