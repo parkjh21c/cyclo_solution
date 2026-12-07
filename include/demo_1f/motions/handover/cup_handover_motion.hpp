@@ -57,7 +57,6 @@ private:
   void reset() override;
   const MotionSequence * sequence(const std::string & name, std::string & reason) const;
   bool start_sequence(const std::string & name);
-  void finish_sequence(const std::string & next);
   bool apply_swap_scene();
   void finish_cancelled();
   void start_continuous();

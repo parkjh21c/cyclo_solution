@@ -32,7 +32,7 @@ class WristTableInit(Node):
         p = self.declare_parameter
         self.frame = p("planning_frame", "base_link").value
         self.object_id = p("object_id", "demo_table").value
-        self.table_z = p("table_z", 0.745).value  # tape-measured top in base_link (desk 74.5 cm, 2026-12-04)
+        self.table_z = p("table_z", 0.720).value  # tape-measured top in base_link (desk 72 cm, tools/set_desk.py)
         self.top_margin = p("top_margin", 0.008).value  # box top this much below table_z
         self.edge_margin = p("edge_margin", 0.005).value  # box front this much toward the robot
         self.size = p("table_size", [0.8, 1.2]).value  # depth, width

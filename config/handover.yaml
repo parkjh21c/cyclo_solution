@@ -1,5 +1,3 @@
-# SG2 handover: 45 mm extended TCPs; receiver advances 20 mm deeper at transfer.
-# After release, each TCP retreats 50 mm outward, preserving its transfer orientation.
 handover_demo:
   ros__parameters:
     planning_frame: base_link
@@ -426,16 +424,6 @@ handover_demo:
       # Cup handover (left holds, right receives); see scripts/generate_cup_handover_targets.py.
       cup_left_to_right:
         # One joint line for both arms, no right via (2026-11-23, basket lowered since the via was added).
-        # Previous: cup_ready_via (right via [1.57, 0, 0, -2.8, 0, 0, 0], blended) + cup_ready (hold_arm: left).
-        # 2026-11-24: right ready 80 mm behind the insert pose (was 200 mm).
-        # 2026-11-27: right 12 mm lower (TCP z 1.000 -> 0.988, cup Z ~120 mm; scripts/shift_cup_receiver_height.py).
-        # Before: right_target [-0.16152563, -0.58901731, 0.45633236, -1.45799409, -0.6106615, -0.19015171, 1.25868023],
-        # continuous [-0.19872184, -0.47642001, 0.54535301, -1.50014605, -0.51284845, -0.12609283, 1.12535801]
-        # 2026-11-27: left hold 8 mm lower (TCP z 0.9472 -> 0.9392; hands' fingers collided at the insert).
-        # Before: left_target [-0.15714083, 0.37945894, -0.44538296, -1.61585321, 0.16935813, 0.132273, -1.16007363]
-        # 2026-12-04: left hold 4 mm to +x (TCP x 0.38 -> 0.384), right left finger scraped the cup.
-        # Before: left_target [-0.15805616, 0.372606, -0.45007758, -1.58263362, 0.16333874, 0.10250078, -1.1608273]
-        # Previous right_target: [-0.15991552, -0.6942645, 0.33626403, -1.26587322, -0.74302606, -0.28713782, 1.51884724]
         steps:
         - cup_ready
         cup_ready:
@@ -500,7 +488,7 @@ handover_demo:
           target:
           - 0.38
           - 0.04
-          - 1.013  # 2026-12-04: was 0.988, desk 74.5 cm (+25 mm)
+          - 0.988  # desk 72 cm, tools/set_desk.py
           - 0.5
           - -0.5
           - 0.5
@@ -532,7 +520,7 @@ handover_demo:
           target:
           - 0.384  # 2026-12-04: was 0.38, follows the left hold
           - 0.066022
-          - 0.964235  # 2026-12-04: was 0.939235, desk 74.5 cm (+25 mm)
+          - 0.939235  # desk 72 cm, tools/set_desk.py
           - -0.430459
           - -0.430459
           - -0.560986
@@ -562,7 +550,7 @@ handover_demo:
           target:
           - 0.384  # 2026-12-04: was 0.38, follows the left hold
           - -0.058978  # 2026-11-27: was -0.053978; 5 mm deeper (menu 7 right grip pulls the cup toward -y)
-          - 0.964235  # 2026-12-04: was 0.939235, desk 74.5 cm (+25 mm)
+          - 0.939235  # desk 72 cm, tools/set_desk.py
           - -0.430459
           - -0.430459
           - -0.560986
@@ -596,7 +584,7 @@ handover_demo:
           target:
           - 0.38
           - -0.16
-          - 1.013  # 2026-12-04: was 0.988, desk 74.5 cm (+25 mm)
+          - 0.988  # desk 72 cm, tools/set_desk.py
           - 0.5
           - -0.5
           - 0.5

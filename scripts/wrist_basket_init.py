@@ -100,7 +100,7 @@ class WristBasketInit(Node):
         self.debug_count = 0
         # Placement guide (display only): x y z [m] yaw [deg] of the fixed pour basket.
         self.guide_target = self.declare_parameter(
-            "guide_target", [0.445, -0.227, 0.749, 90.0]).value
+            "guide_target", [0.445, -0.227, 0.724, 90.0]).value
         self.guide_matched = self.declare_parameter("guide_matched", 0.010).value  # m, green
         self.guide_near = self.declare_parameter("guide_near", 0.030).value  # m, yellow
         # Log, jump confirmation and scene resend decisions.
