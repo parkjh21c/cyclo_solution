@@ -6,6 +6,7 @@ namespace demo_1f {
 // Wrist RIM observation -> lowered center -> release. Preview never moves.
 // refine_observe=false releases at the approach pose without observation.
 // cup_check log/on first runs CHECK_CUP_RIM; on may correct horizontally or stop (CUP_MOVED).
+// A first CORRECT/STOP window is re-checked by a second window before acting.
 class RefineCupMotion final : public CupMotion {
 public:
   using CupMotion::CupMotion;
@@ -31,6 +32,7 @@ private:
   bool open_gripper();
   std::optional<CupState> saved_cup_; // Saved cup read at CHECK_CUP_RIM entry.
   std::vector<RimSample> rim_samples_;
+  std::optional<RimCheck> first_rim_check_; // First CORRECT/STOP window awaiting its re-check.
   std::string cup_check_note_; // Release detail after a cup check; empty without one.
   std::optional<TimePoint> view_started_;
   std::optional<TimePoint> gripper_settle_started_;

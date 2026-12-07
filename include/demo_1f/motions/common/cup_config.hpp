@@ -29,10 +29,12 @@ struct ApproachConfig {
   bool refine_observe{true}; // false: open at the approach pose without wrist rim observation.
   // Wrist rim check before the in-place release: off, log (judge only) or on (judge and act).
   std::string cup_check{"off"};
-  std::vector<double> cup_check_baseline_xy{-.006, -.008}; // Rim offset of an unmoved cup, m.
+  std::vector<double> cup_check_baseline_xy{.001, -.005}; // Rim offset of an unmoved cup, m.
   double cup_check_release_max{.010}, cup_check_correct_max{.030}; // Offset limits, m.
   int cup_check_frames{10}, cup_check_min_found{6};
+  int cup_check_min_absent{3}; // ABSENT frames to stop when too few are FOUND; else UNCLEAR.
   double cup_check_wait{1.0}; // s to collect frames.
+  double cup_check_agree{.003}; // Max gap of two re-checked corrections, m.
   std::string other_arm_return_sequence{}; // motion_sequences name; empty: approach arm moves alone
   std::string place_return_sequence{}; // Right return beside PLACE_CUP; empty: other_arm_return_sequence
   bool independent_return{true}; // demo.independent_return: the return runs as a side operation

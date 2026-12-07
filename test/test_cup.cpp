@@ -184,6 +184,20 @@ TEST(ApproachGeometry, CupCheckSettingsAreValidated) {
     EXPECT_FALSE(config.validate("left").empty()) << frames << " " << found;
   }
   config = valid;
+  for (int absent : {0, 11}) { // frames 10
+    config.cup_check_min_absent = absent;
+    EXPECT_FALSE(config.validate("left").empty()) << absent;
+  }
+  config.cup_check_min_absent = 10;
+  EXPECT_TRUE(config.validate("left").empty());
+  config = valid;
+  for (double agree : {0., -.001, .011, nan}) { // release_max .010
+    config.cup_check_agree = agree;
+    EXPECT_FALSE(config.validate("left").empty()) << agree;
+  }
+  config.cup_check_agree = .010;
+  EXPECT_TRUE(config.validate("left").empty());
+  config = valid;
   for (double wait : {0., 3.5, nan}) {
     config.cup_check_wait = wait;
     EXPECT_FALSE(config.validate("left").empty()) << wait;
@@ -197,7 +211,9 @@ TEST(ApproachGeometry, CupCheckParametersLoadReadOnly) {
       rclcpp::Parameter("approach.cup_check_baseline_xy", std::vector<double>{-.005, -.009}),
       rclcpp::Parameter("approach.cup_check_release_max", .012),
       rclcpp::Parameter("approach.cup_check_frames", 8),
-      rclcpp::Parameter("approach.cup_check_min_found", 5)});
+      rclcpp::Parameter("approach.cup_check_min_found", 5),
+      rclcpp::Parameter("approach.cup_check_min_absent", 4),
+      rclcpp::Parameter("approach.cup_check_agree", .002)});
   auto node = std::make_shared<rclcpp::Node>("approach_cup_check_config", options);
   const auto config = load_approach_config(*node, SpeedConfig(*node));
   EXPECT_EQ(config.cup_check, "log");
@@ -205,34 +221,42 @@ TEST(ApproachGeometry, CupCheckParametersLoadReadOnly) {
   EXPECT_DOUBLE_EQ(config.cup_check_release_max, .012);
   EXPECT_EQ(config.cup_check_frames, 8);
   EXPECT_EQ(config.cup_check_min_found, 5);
+  EXPECT_EQ(config.cup_check_min_absent, 4);
+  EXPECT_DOUBLE_EQ(config.cup_check_agree, .002);
   EXPECT_TRUE(node->describe_parameter("approach.cup_check").read_only);
   EXPECT_TRUE(node->describe_parameter("approach.cup_check_frames").read_only);
+  EXPECT_TRUE(node->describe_parameter("approach.cup_check_min_absent").read_only);
+  EXPECT_TRUE(node->describe_parameter("approach.cup_check_agree").read_only);
   auto defaults = std::make_shared<rclcpp::Node>("approach_cup_check_defaults", cup_speed_options());
   const auto loaded = load_approach_config(*defaults, SpeedConfig(*defaults));
   EXPECT_EQ(loaded.cup_check, "off");
+  EXPECT_EQ(loaded.cup_check_baseline_xy, (std::vector<double>{.001, -.005}));
   EXPECT_EQ(loaded.cup_check_frames, 10);
   EXPECT_EQ(loaded.cup_check_min_found, 6);
+  EXPECT_EQ(loaded.cup_check_min_absent, 3);
   EXPECT_DOUBLE_EQ(loaded.cup_check_correct_max, .030);
   EXPECT_DOUBLE_EQ(loaded.cup_check_wait, 1.0);
+  EXPECT_DOUBLE_EQ(loaded.cup_check_agree, .003);
 }
 
-// Found frames with -2/0/+2 mm jitter around raw (dx, dy) mm; NOT_FOUND frames carry junk.
-std::vector<RimSample> rim_frames(int found, int total, double dx_mm, double dy_mm) {
+// Found frames with -2/0/+2 mm jitter around raw (dx, dy) mm; other frames carry junk.
+// After the found frames come `absent` ABSENT frames, then UNCLEAR ones.
+std::vector<RimSample> rim_frames(int found, int total, double dx_mm, double dy_mm, int absent = 0) {
   std::vector<RimSample> samples;
   for (int i = 0; i < total; ++i) {
     const double jitter = (i % 3 - 1) * .002;
     if (i < found) samples.push_back({true, dx_mm / 1000 + jitter, dy_mm / 1000 - jitter});
-    else samples.push_back({false, .5, -.5});
+    else samples.push_back({false, .5, -.5, i < found + absent});
   }
   return samples;
 }
 
 RimCheck judge_frames(const std::vector<RimSample> & samples) {
-  return judge_cup_rim(samples, -.006, -.008, .010, .030, 6); // approach.yaml values.
+  return judge_cup_rim(samples, .001, -.005, .010, .030, 6, 3); // approach.yaml values.
 }
 
 TEST(CupRimCheck, ReleasesNearTheBaseline) {
-  const auto check = judge_frames(rim_frames(8, 10, -5, -9));
+  const auto check = judge_frames(rim_frames(8, 10, 2, -6));
   EXPECT_EQ(check.verdict, RimVerdict::Release) << check.detail;
   EXPECT_NEAR(check.dx, .001, 1e-9);
   EXPECT_NEAR(check.dy, -.001, 1e-9);
@@ -242,23 +266,39 @@ TEST(CupRimCheck, ReleasesNearTheBaseline) {
 }
 
 TEST(CupRimCheck, CorrectsAModerateOffset) {
-  const auto check = judge_frames(rim_frames(10, 10, 14, -8));
+  const auto check = judge_frames(rim_frames(10, 10, 21, -5));
   EXPECT_EQ(check.verdict, RimVerdict::Correct) << check.detail;
   EXPECT_NEAR(check.dx, .020, 1e-9);
   EXPECT_NEAR(check.dy, 0, 1e-9);
   EXPECT_NEAR(check.distance, .020, 1e-9);
 }
 
-TEST(CupRimCheck, StopsWhenTooFewFramesAreFound) {
-  const auto check = judge_frames(rim_frames(5, 10, -6, -8));
+TEST(CupRimCheck, StopsWhenTooFewFoundAndEnoughAbsent) {
+  const auto check = judge_frames(rim_frames(2, 9, 1, -5, 3));
   EXPECT_EQ(check.verdict, RimVerdict::Stop);
+  EXPECT_EQ(check.found, 2);
+  EXPECT_EQ(check.absent, 3);
+  EXPECT_EQ(check.detail, "STOP not found: found 2 absent 3 of 9");
+}
+
+TEST(CupRimCheck, OccludedRimIsUnclear) {
+  // 2026-12-07: the held cell hides the rim; frames are neither FOUND nor ABSENT.
+  auto check = judge_frames(rim_frames(5, 10, 1, -5, 2));
+  EXPECT_EQ(check.verdict, RimVerdict::Unclear);
   EXPECT_EQ(check.found, 5);
-  EXPECT_NE(check.detail.find("not found: 5/10"), std::string::npos) << check.detail;
-  EXPECT_EQ(judge_frames({}).verdict, RimVerdict::Stop);
+  EXPECT_EQ(check.absent, 2);
+  EXPECT_EQ(check.detail, "UNCLEAR occluded: found 5 absent 2 of 10");
+  EXPECT_EQ(std::string(rim_verdict_name(check.verdict)), "UNCLEAR");
+  check = judge_frames(rim_frames(2, 9, 1, -5));
+  EXPECT_EQ(check.verdict, RimVerdict::Unclear) << check.detail;
+  EXPECT_EQ(judge_frames({}).verdict, RimVerdict::Unclear);
+  // ABSENT flags on FOUND frames do not count as absent.
+  std::vector<RimSample> found_flagged(3, RimSample{true, .001, -.005, true});
+  EXPECT_EQ(judge_frames(found_flagged).absent, 0);
 }
 
 TEST(CupRimCheck, StopsWhenTheCupMovedTooFar) {
-  const auto check = judge_frames(rim_frames(10, 10, 30, -8));
+  const auto check = judge_frames(rim_frames(10, 10, 37, -5));
   EXPECT_EQ(check.verdict, RimVerdict::Stop);
   EXPECT_NEAR(check.distance, .036, 1e-9);
   EXPECT_NE(check.detail.find("moved too far"), std::string::npos) << check.detail;
@@ -269,14 +309,49 @@ TEST(CupRimCheck, SubtractsTheBaselineFromPerAxisEvenCountMedians) {
   // Found x .001 .002 .003 .010 -> .0025; y 0 0 .004 .004 -> .002. Junk is ignored.
   const std::vector<RimSample> samples{{true, .001, 0}, {true, .010, .004}, {false, .5, .5},
       {true, .002, 0}, {true, nan, 0}, {true, .003, .004}};
-  const auto check = judge_cup_rim(samples, .0005, .001, .010, .030, 4);
+  const auto check = judge_cup_rim(samples, .0005, .001, .010, .030, 4, 3);
   EXPECT_EQ(check.found, 4);
   EXPECT_EQ(check.frames, 6);
   EXPECT_NEAR(check.dx, .002, 1e-12);
   EXPECT_NEAR(check.dy, .001, 1e-12);
   EXPECT_NEAR(check.distance, std::hypot(.002, .001), 1e-12);
   EXPECT_EQ(check.verdict, RimVerdict::Release);
-  EXPECT_EQ(judge_cup_rim(samples, 0, 0, .010, .030, 5).verdict, RimVerdict::Stop);
+  // Too few FOUND and no ABSENT frame: unclear, not a stop.
+  EXPECT_EQ(judge_cup_rim(samples, 0, 0, .010, .030, 5, 1).verdict, RimVerdict::Unclear);
+}
+
+// One window's verdict with the given offset after the baseline (mm).
+RimCheck rim_window(RimVerdict verdict, double dx_mm, double dy_mm) {
+  RimCheck check;
+  check.verdict = verdict;
+  check.dx = dx_mm / 1000;
+  check.dy = dy_mm / 1000;
+  check.distance = std::hypot(check.dx, check.dy);
+  check.detail = rim_verdict_name(verdict);
+  return check;
+}
+
+TEST(CupRimCheck, RecheckReleasesUnlessBothWindowsAgreeToAct) {
+  const auto correct = rim_window(RimVerdict::Correct, 20, 0);
+  for (const auto second : {RimVerdict::Release, RimVerdict::Unclear}) {
+    const auto check = combine_cup_rim(correct, rim_window(second, 2, 0), .003);
+    EXPECT_EQ(check.verdict, RimVerdict::Release) << check.detail;
+  }
+  // Two corrections 2 mm apart: correct by the mean.
+  auto check = combine_cup_rim(correct, rim_window(RimVerdict::Correct, 18, 0), .003);
+  EXPECT_EQ(check.verdict, RimVerdict::Correct) << check.detail;
+  EXPECT_NEAR(check.dx, .019, 1e-12);
+  EXPECT_NEAR(check.dy, 0, 1e-12);
+  EXPECT_NEAR(check.distance, .019, 1e-12);
+  EXPECT_EQ(check.detail.rfind("CORRECT mean", 0), 0u) << check.detail;
+  // 5 mm apart: disagreeing corrections stop.
+  check = combine_cup_rim(correct, rim_window(RimVerdict::Correct, 20, 5), .003);
+  EXPECT_EQ(check.verdict, RimVerdict::Stop);
+  EXPECT_NE(check.detail.find("disagree"), std::string::npos) << check.detail;
+  const auto stop = rim_window(RimVerdict::Stop, 40, 0);
+  EXPECT_EQ(combine_cup_rim(stop, stop, .003).verdict, RimVerdict::Stop);
+  EXPECT_EQ(combine_cup_rim(correct, stop, .003).verdict, RimVerdict::Stop);
+  EXPECT_EQ(combine_cup_rim(stop, correct, .003).verdict, RimVerdict::Stop);
 }
 
 TEST(HeadCupTracking, SavesOnlyConfiguredSource) {
@@ -770,7 +845,8 @@ protected:
   }
 
   // wrist_cup_check.py frame: rim center (saved cup + mm offset) at the saved rim height.
-  void rim_check(bool found, double dx_mm, double dy_mm) {
+  // Not found: detail ABSENT when absent, else UNCLEAR.
+  void rim_check(bool found, double dx_mm, double dy_mm, bool absent = false) {
     msg::CupObservation o;
     o.header.frame_id = robot.planning_frame;
     o.header.stamp = node->now();
@@ -778,6 +854,7 @@ protected:
     o.cup_id = "cup";
     o.observation_type = msg::CupObservation::BODY;
     o.valid = found;
+    o.detail = found ? "FOUND: test" : absent ? "ABSENT: test" : "UNCLEAR: test";
     o.body_position.x = .54 + dx_mm / 1000;
     o.body_position.y = dy_mm / 1000;
     o.body_position.z = .84 + config.cup_height / 2;
@@ -907,8 +984,8 @@ TEST_F(ApproachFixture, CupCheckReleasesInPlaceNearTheBaseline) {
   start_cup_check("on");
   for (int i = 0; i < config.cup_check_frames && executor.steps.empty(); ++i) {
     feedback();
-    // +-2 mm noise, one NOT_FOUND: median (-5, -9) mm, (1, -1) mm after the baseline.
-    rim_check(i != 3, -5 + (i % 3 - 1) * 2.0, -9);
+    // +-2 mm noise, one UNCLEAR: median (2, -6) mm, (1, -1) mm after the baseline.
+    rim_check(i != 3, 2 + (i % 3 - 1) * 2.0, -6);
     refinement->tick();
   }
   ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
@@ -922,14 +999,58 @@ TEST_F(ApproachFixture, CupCheckReleasesInPlaceNearTheBaseline) {
   EXPECT_TRUE(scene.scenes.empty());
 }
 
-TEST_F(ApproachFixture, CupCheckCorrectsHorizontallyThenOpens) {
+TEST_F(ApproachFixture, CupCheckReleasesWhenTheRimIsOccluded) {
   start_cup_check("on");
-  for (int i = 0; i < config.cup_check_frames && scene.scenes.empty(); ++i) {
+  int frames = 0;
+  for (; frames < 2 * config.cup_check_frames && executor.steps.empty(); ++frames) {
     feedback();
-    rim_check(true, 14, -8); // Offset (20, 0) mm after the baseline.
+    rim_check(frames < 2, 1, -5); // 2 FOUND, the rest UNCLEAR: the held cell hides the rim.
     refinement->tick();
   }
+  EXPECT_EQ(frames, config.cup_check_frames); // UNCLEAR is never re-checked.
+  ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
+  EXPECT_EQ(executor.steps[0].name, "OPEN_GRIPPER");
+  EXPECT_EQ(refinement->result().detail,
+      "Cup check (on): UNCLEAR occluded: found 2 absent 0 of 10: release");
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckReleasesWhenTheRecheckFindsTheCupInPlace) {
+  start_cup_check("on");
+  const int window = config.cup_check_frames;
+  for (int i = 0; i < 2 * window && executor.steps.empty(); ++i) {
+    feedback();
+    // First window (20, 0) mm after the baseline, second (1, -1) mm.
+    rim_check(true, i < window ? 21 : 2, i < window ? -5 : -6);
+    refinement->tick();
+  }
+  ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
+  EXPECT_EQ(executor.steps[0].name, "OPEN_GRIPPER");
+  const auto & detail = refinement->result().detail;
+  EXPECT_EQ(detail.rfind("Cup check (on): first CORRECT", 0), 0u) << detail;
+  EXPECT_NE(detail.find(", second RELEASE"), std::string::npos) << detail;
+  EXPECT_NE(detail.find(": release"), std::string::npos) << detail;
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckCorrectsHorizontallyThenOpens) {
+  start_cup_check("on");
+  const int window = config.cup_check_frames;
+  for (int i = 0; i < 2 * window && scene.scenes.empty(); ++i) {
+    feedback();
+    // (21, 0) then (19, 0) mm after the baseline: 2 mm apart, mean (20, 0) mm.
+    rim_check(true, i < window ? 22 : 20, -5);
+    refinement->tick();
+    if (i == window - 1) { // One window never acts.
+      EXPECT_TRUE(scene.scenes.empty());
+      EXPECT_EQ(context->snapshot().phase, "CHECK_CUP_RIM");
+      EXPECT_NE(refinement->result().detail.find("first: CORRECT"), std::string::npos)
+          << refinement->result().detail;
+    }
+  }
   ASSERT_EQ(scene.scenes.size(), 1u) << refinement->result().detail;
+  EXPECT_EQ(refinement->result().detail.rfind("Cup check (on): CORRECT mean", 0), 0u)
+      << refinement->result().detail;
   const auto & cup = scene.scenes[0].world.collision_objects[0].primitive_poses[0].position;
   EXPECT_NEAR(cup.x, .56, 1e-9);
   EXPECT_NEAR(cup.y, 0, 1e-9);
@@ -958,14 +1079,38 @@ TEST_F(ApproachFixture, CupCheckCorrectsHorizontallyThenOpens) {
 TEST_F(ApproachFixture, CupCheckStopsWhenTheCupMovedOrIsNotFound) {
   for (const bool far : {true, false}) {
     start_cup_check("on");
-    for (int i = 0; i < config.cup_check_frames && refinement->running(); ++i) {
+    const int window = config.cup_check_frames;
+    int frames = 0;
+    for (; frames < 2 * window && refinement->running(); ++frames) {
       feedback();
-      if (far) rim_check(true, 30, -8); // 36 mm after the baseline.
-      else rim_check(i < 5, -6, -8);    // Only 5 of 10 FOUND.
+      if (far) rim_check(true, 37, -5);                 // 36 mm after the baseline.
+      else rim_check(frames % window < 5, 1, -5, true); // 5 FOUND, 5 ABSENT per window.
       refinement->tick();
     }
+    EXPECT_EQ(frames, 2 * window) << far; // Both windows STOP.
     EXPECT_EQ(refinement->result().code, "CUP_MOVED") << far;
-    EXPECT_NE(refinement->result().detail.find(far ? "moved too far" : "not found: 5/10"),
+    const auto & detail = refinement->result().detail;
+    EXPECT_NE(detail.find("STOP after recheck"), std::string::npos) << detail;
+    EXPECT_NE(detail.find(far ? "moved too far" : "not found: found 5 absent 5 of 10"),
+        std::string::npos) << detail;
+    EXPECT_TRUE(executor.steps.empty());
+    EXPECT_TRUE(scene.scenes.empty());
+  }
+}
+
+TEST_F(ApproachFixture, CupCheckStopsWhenTheRecheckDisagrees) {
+  // First (20, 0) mm; second (14, 0) mm (6 mm apart) or (36, 0) mm (too far).
+  for (const double second : {15., 37.}) {
+    start_cup_check("on");
+    const int window = config.cup_check_frames;
+    for (int i = 0; i < 2 * window && refinement->running(); ++i) {
+      feedback();
+      rim_check(true, i < window ? 21 : second, -5);
+      refinement->tick();
+    }
+    EXPECT_EQ(refinement->result().code, "CUP_MOVED") << second;
+    EXPECT_NE(refinement->result().detail.find(
+                  second < 20 ? "corrections disagree by 6.0 mm" : "STOP after recheck"),
         std::string::npos) << refinement->result().detail;
     EXPECT_TRUE(executor.steps.empty());
     EXPECT_TRUE(scene.scenes.empty());
@@ -974,11 +1119,19 @@ TEST_F(ApproachFixture, CupCheckStopsWhenTheCupMovedOrIsNotFound) {
 
 TEST_F(ApproachFixture, CupCheckLogModeReleasesWhateverTheVerdict) {
   start_cup_check("log");
-  for (int i = 0; i < config.cup_check_frames && executor.steps.empty(); ++i) {
+  const int window = config.cup_check_frames;
+  int frames = 0;
+  for (; frames < 2 * window && executor.steps.empty(); ++frames) {
     feedback();
-    rim_check(true, 14, -8);
+    rim_check(true, 21, -5);
     refinement->tick();
+    if (frames == window - 1) { // A first CORRECT is re-checked in log mode too.
+      EXPECT_TRUE(executor.steps.empty());
+      EXPECT_EQ(refinement->result().detail.rfind("Cup check (log) first: CORRECT", 0), 0u)
+          << refinement->result().detail;
+    }
   }
+  EXPECT_EQ(frames, 2 * window);
   ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
   EXPECT_EQ(executor.steps[0].name, "OPEN_GRIPPER");
   EXPECT_EQ(refinement->result().detail.rfind("Cup check (log): CORRECT", 0), 0u);
@@ -1009,8 +1162,8 @@ TEST_F(ApproachFixture, CupCheckWithoutSavedCupFails) {
 
 TEST_F(ApproachFixture, CupCheckPreviewJudgesWithoutMoving) {
   start_cup_check("on", false);
-  for (int i = 0; i < config.cup_check_frames && refinement->running(); ++i) {
-    rim_check(true, 14, -8);
+  for (int i = 0; i < 2 * config.cup_check_frames && refinement->running(); ++i) {
+    rim_check(true, 21, -5); // Both windows (20, 0) mm.
     refinement->tick();
   }
   EXPECT_TRUE(refinement->result().sequence_completed) << refinement->result().detail;

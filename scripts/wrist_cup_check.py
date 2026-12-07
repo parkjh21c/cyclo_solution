@@ -12,7 +12,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
-from wrist_cup_geometry import check_rim, rim_found, rotation_matrix
+from wrist_cup_geometry import check_rim, rim_state, rotation_matrix
 
 
 class WristCupCheck(Node):
@@ -34,6 +34,8 @@ class WristCupCheck(Node):
         self.ring_depth = self.declare_parameter("ring_depth_m", 0.02).value
         self.min_match = self.declare_parameter("min_ring_match", 30).value
         self.max_farther = self.declare_parameter("max_farther_ratio", 0.2).value
+        # Not FOUND with this many farther pixels (and farther >= match): ABSENT, else UNCLEAR.
+        self.absent_min_farther = self.declare_parameter("absent_min_farther", 20).value
         self.period = self.declare_parameter("period", 0.1).value
         if not (
             0.05 <= self.cup_height <= 0.4
@@ -48,6 +50,7 @@ class WristCupCheck(Node):
             and 0 < self.span <= 0.1
             and 0 < self.ring_depth < self.cup_height
             and 0 <= self.max_farther <= 1
+            and self.absent_min_farther >= 1
         ):
             raise ValueError("Invalid wrist cup check parameters")
         self.bridge = CvBridge()
@@ -155,13 +158,13 @@ class WristCupCheck(Node):
         self.publish(message, rim, result)
 
     def publish(self, message, rim, result):
-        found = rim_found(result, self.min_match, self.max_farther)
+        state = rim_state(result, self.min_match, self.max_farther, self.absent_min_farther)
         match, nearer, farther = (
             result["ring_match"], result["ring_nearer"], result["ring_farther"]
         )
         dx, dy = result["offset_xy"] * 1000
         detail = (
-            f"{'FOUND' if found else 'NOT_FOUND'}: dx={dx:.1f}mm dy={dy:.1f}mm "
+            f"{state}: dx={dx:.1f}mm dy={dy:.1f}mm "
             f"votes={result['votes']} band={result['band_points']} "
             f"ring={match}/{nearer}/{farther}"
         )
@@ -178,7 +181,7 @@ class WristCupCheck(Node):
         observation.body_position.x = float(x)
         observation.body_position.y = float(y)
         observation.body_position.z = float(rim[2])
-        observation.valid = bool(found)
+        observation.valid = state == "FOUND"
         observation.confidence = float(match / max(match + farther, 1))
         observation.detail = detail
         self.observations.publish(observation)

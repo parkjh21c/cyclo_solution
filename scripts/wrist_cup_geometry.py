@@ -465,7 +465,16 @@ def check_rim(depth, intrinsics, rotation, origin, rim, step=2, tol=0.010, band=
     }
 
 
+def rim_state(result, min_match=30, max_farther_ratio=0.2, absent_min_farther=20):
+    """Per-frame state: FOUND, ABSENT (table seen past the ring) or UNCLEAR (ring occluded)."""
+    match, farther = result["ring_match"], result["ring_farther"]
+    if match >= min_match and farther / max(match + farther, 1) <= max_farther_ratio:
+        return "FOUND"
+    if farther >= absent_min_farther and farther >= match:
+        return "ABSENT"
+    return "UNCLEAR"
+
+
 def rim_found(result, min_match=30, max_farther_ratio=0.2):
     """Per-frame rule: enough ring pixels match and few of them see past the cup."""
-    match, farther = result["ring_match"], result["ring_farther"]
-    return match >= min_match and farther / max(match + farther, 1) <= max_farther_ratio
+    return rim_state(result, min_match, max_farther_ratio) == "FOUND"

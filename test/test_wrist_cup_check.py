@@ -13,6 +13,7 @@ from wrist_cup_geometry import (
     expected_cup_depth,
     pixel_rays,
     rim_found,
+    rim_state,
 )
 
 K = (240.0, 240.0, 240.0, 135.0)
@@ -71,6 +72,7 @@ class SavedCupCheckTest(unittest.TestCase):
         result = self.check(SAVED_RIM)
         np.testing.assert_allclose(result["offset_xy"], [0.0, 0.0], atol=0.002)
         self.assertTrue(rim_found(result), result)
+        self.assertEqual(rim_state(result), "FOUND", result)
 
     def test_moved_cup_is_located(self):
         result = self.check(SAVED_RIM + [0.020, -0.010, 0.0])
@@ -82,11 +84,38 @@ class SavedCupCheckTest(unittest.TestCase):
         m, f = result["ring_match"], result["ring_farther"]
         self.assertGreater(f / max(m + f, 1), 0.5, result)
         self.assertFalse(rim_found(result), result)
+        self.assertEqual(rim_state(result), "ABSENT", result)
 
     def test_removed_cup(self):
         result = self.check(None)
         self.assertTrue(result["band_points"] == 0 or result["ring_match"] < 30, result)
         self.assertFalse(rim_found(result), result)
+        self.assertEqual(rim_state(result), "ABSENT", result)
+
+
+def counts(match, nearer, farther):
+    return {"ring_match": match, "ring_nearer": nearer, "ring_farther": farther}
+
+
+class RimStateTest(unittest.TestCase):
+    def test_found_rule_is_unchanged(self):
+        self.assertEqual(rim_state(counts(30, 0, 7)), "FOUND")
+        self.assertEqual(rim_state(counts(47, 490, 0)), "FOUND")
+        self.assertTrue(rim_found(counts(30, 0, 7)))
+        self.assertFalse(rim_found(counts(29, 0, 0)))
+
+    def test_occluded_rim_is_unclear(self):
+        # 2026-12-07 robot frames: held cell in front of the rim, nearer dominates.
+        for match, farther in ((0, 0), (10, 5), (25, 10), (40, 30)):
+            state = rim_state(counts(match, 490, farther))
+            self.assertEqual(state, "UNCLEAR", (match, farther))
+            self.assertFalse(rim_found(counts(match, 490, farther)))
+
+    def test_table_seen_past_the_ring_is_absent(self):
+        self.assertEqual(rim_state(counts(5, 10, 200)), "ABSENT")
+        self.assertEqual(rim_state(counts(0, 490, 20)), "ABSENT")
+        self.assertEqual(rim_state(counts(0, 490, 19)), "UNCLEAR")
+        self.assertEqual(rim_state(counts(0, 0, 5), absent_min_farther=5), "ABSENT")
 
 
 if __name__ == "__main__":

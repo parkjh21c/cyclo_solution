@@ -108,6 +108,7 @@ void RefineCupMotion::reset() {
   tilt_origin_.reset();
   saved_cup_.reset();
   rim_samples_.clear();
+  first_rim_check_.reset();
   cup_check_note_.clear();
 }
 
@@ -354,6 +355,7 @@ void RefineCupMotion::begin_cup_check() {
     return;
   }
   rim_samples_.clear();
+  first_rim_check_.reset();
   last_wrist_stamp_ = 0;
   phase("CHECK_CUP_RIM"); // Only frames acquired after this point count.
 }
@@ -367,8 +369,8 @@ void RefineCupMotion::check_cup_rim() {
     const int64_t stamp = rclcpp::Time(input.header.stamp).nanoseconds();
     if (stamp != last_wrist_stamp_) {
       last_wrist_stamp_ = stamp;
-      rim_samples_.push_back(
-          {input.valid, input.body_position.x - saved.x, input.body_position.y - saved.y});
+      rim_samples_.push_back({input.valid, input.body_position.x - saved.x,
+          input.body_position.y - saved.y, input.detail.rfind("ABSENT", 0) == 0});
     }
   }
   const int frames = static_cast<int>(rim_samples_.size());
@@ -383,10 +385,42 @@ void RefineCupMotion::check_cup_rim() {
     return;
   }
   const auto & baseline = config_.cup_check_baseline_xy;
-  const auto check = judge_cup_rim(rim_samples_, baseline[0], baseline[1],
-      config_.cup_check_release_max, config_.cup_check_correct_max, config_.cup_check_min_found);
-  const std::string line = "Cup check (" + config_.cup_check + "): " + check.detail;
-  RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"), "%s", line.c_str());
+  const auto window = judge_cup_rim(rim_samples_, baseline[0], baseline[1],
+      config_.cup_check_release_max, config_.cup_check_correct_max, config_.cup_check_min_found,
+      config_.cup_check_min_absent);
+  const auto logger = rclcpp::get_logger("handover_demo.cup");
+  const std::string mode = "Cup check (" + config_.cup_check + ")";
+  const bool acting = window.verdict == RimVerdict::Correct || window.verdict == RimVerdict::Stop;
+  if (!first_rim_check_ && acting) {
+    // Never act on one window: collect a fresh second window first.
+    first_rim_check_ = window;
+    const std::string line = mode + " first: " + window.detail + ", rechecking";
+    RCLCPP_INFO(logger, "%s", line.c_str());
+    rim_samples_.clear();
+    phase("CHECK_CUP_RIM"); // Restarts the window; only newer frames count.
+    result_.detail = line;
+    return;
+  }
+  auto check = window;
+  std::string line = mode + ": " + window.detail;
+  if (first_rim_check_) {
+    const auto & first = *first_rim_check_;
+    check = combine_cup_rim(first, window, config_.cup_check_agree);
+    line = check.verdict == RimVerdict::Release ?
+        mode + ": first " + first.detail + ", second " + window.detail + ": release" :
+        mode + ": " + check.detail + " (first " + first.detail + ", second " + window.detail + ")";
+  } else if (window.verdict == RimVerdict::Unclear) {
+    check.verdict = RimVerdict::Release; // Occluded rim: release as without the check.
+    line += ": release";
+  }
+  const bool warn = check.verdict == RimVerdict::Release &&
+                    (first_rim_check_ || window.verdict == RimVerdict::Unclear);
+  if (warn) {
+    RCLCPP_WARN(logger, "%s", line.c_str());
+  } else {
+    RCLCPP_INFO(logger, "%s", line.c_str());
+  }
+  first_rim_check_.reset();
   result_.detail = line;
   const bool act = config_.cup_check == "on";
   if (act && check.verdict == RimVerdict::Stop) {

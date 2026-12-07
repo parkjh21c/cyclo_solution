@@ -21,7 +21,7 @@
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | 1 | 인식 노드 `wrist_cup_check` (발행만) | 커밋 `9ef7c9e`, 로봇 확인 완료, **push 전** |
-| 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 구현 완료, **빌드 전, 로봇 미확인** |
+| 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 규칙 수정(가림·기준값·재확인), 로봇 log 재확인 대기 |
 | 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 미착수 |
 
 ## 1단계 구성 (`9ef7c9e`)
@@ -43,16 +43,25 @@
   - 셀 놓은 뒤에는 투표 600~900으로 안정
 - 프레임당 10~20 ms
 
-## 2단계 규칙 (사용자 확인 대기)
+## 2단계 규칙 (2026-12-07 log 데이터로 수정)
 
 1. 셀을 쥔 채 정지한 뒤 최대 10프레임 / 1.0 s를 모은다.
-2. 6프레임 이상 FOUND여야 찾은 것으로 본다.
-3. 보정량 = FOUND 중앙값 − 기준값 (−6, −8) mm. 기준값은 `approach.yaml`에 둔다.
-4. 10 / 30 mm로 나눈다. 모든 값과 켜고 끄는 스위치는 `approach.yaml`에 둔다.
-5. `cup_observations.cpp`의 source 목록에 `wrist_left_check`를 추가한다.
-6. 보정 이동은 기존 `CORRECT_TO_CUP_CENTER`를 재사용한다.
-7. gtest 3경우: 그대로 / 보정 / 멈춤
-8. 참고할 기존 패턴: 컵 픽 복구 커밋 `475c58e`(`pick_cup_motion.cpp`, `demo_recovery.hpp`)
+2. 프레임 상태(`rim_state`, detail 첫 단어)
+   - FOUND: 일치 ≥ 30, 멂 비율 ≤ 0.2 (기존과 같음)
+   - ABSENT: FOUND가 아니고 멂 ≥ 20(`absent_min_farther`), 멂 ≥ 일치. 테이블이 보임 = 컵 없음
+   - UNCLEAR: 그 외. 쥔 셀이 입구를 가림(로봇 실측 일치 0~47, 가림 약 490, 멂 0~10)
+3. 판정: FOUND ≥ 6이면 거리로 판정. 아니면 ABSENT ≥ 3(`cup_check_min_absent`)이면 STOP, 그 외는 UNCLEAR → 그대로 놓기(WARN 로그).
+4. 보정량 = FOUND 중앙값 − 기준값 (+1, −5) mm. 2026-12-07 log 모드 6라운드(컵 안 옮김) 원값 x −1.6~+3.4, y −6.9~−2.7 mm(평균 약 +1, −5). 예전 (−6, −8)은 거리를 9~10.6 mm로 부풀렸다.
+5. 10 / 30 mm로 나눈다. 모든 값과 켜고 끄는 스위치는 `approach.yaml`에 둔다.
+6. 재확인: 첫 창이 CORRECT 또는 STOP이면 바로 움직이지 않고 같은 조건으로 한 번 더 모은다(log 모드도).
+   - 두 번째가 RELEASE/UNCLEAR → 그대로 놓기(WARN)
+   - 둘 다 CORRECT이고 차이 ≤ 3 mm(`cup_check_agree`) → 평균으로 보정
+   - 그 외(STOP+STOP, CORRECT+STOP, 어긋난 CORRECT 둘) → STOP(`on`에서 `CUP_MOVED`)
+   - 첫 창이 RELEASE/UNCLEAR면 재확인하지 않는다. 어느 창이든 프레임 0개면 `WRIST_INPUT_MISSING`.
+7. `cup_observations.cpp`의 source 목록에 `wrist_left_check`를 추가한다.
+8. 보정 이동은 기존 `CORRECT_TO_CUP_CENTER`를 재사용한다.
+9. gtest: 그대로 / 보정 / 멈춤 / UNCLEAR / 재확인 경우들
+10. 참고할 기존 패턴: 컵 픽 복구 커밋 `475c58e`(`pick_cup_motion.cpp`, `demo_recovery.hpp`)
 
 스위치 `approach.cup_check`: `off`는 기존대로 바로 놓기, `log`는 판정만 로그에 남기고 기존대로 놓기, `on`은 판정대로 놓기 / 보정 후 놓기 / `CUP_MOVED` 멈춤 (`refine_observe: false`일 때만 쓸 수 있다).
 

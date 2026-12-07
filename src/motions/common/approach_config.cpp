@@ -123,6 +123,13 @@ std::string ApproachConfig::validate(const std::string & arm) const {
       cup_check_wait > 3) {
     return "Cup check needs 1 <= min_found <= frames <= 30 and 0 < wait <= 3 s";
   }
+  if (cup_check_min_absent < 1 || cup_check_min_absent > cup_check_frames) {
+    return "Cup check needs 1 <= min_absent <= frames";
+  }
+  if (!std::isfinite(cup_check_agree) || cup_check_agree <= 0 ||
+      cup_check_agree > cup_check_release_max) {
+    return "Cup check agree must be 0 < agree <= release_max";
+  }
   if (cup_check != "off" && refine_observe) {
     return "Cup check applies only to the in-place release (refine_observe false)";
   }
@@ -175,10 +182,13 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
   number("cup_check_release_max", c.cup_check_release_max);
   number("cup_check_correct_max", c.cup_check_correct_max);
   number("cup_check_wait", c.cup_check_wait);
+  number("cup_check_agree", c.cup_check_agree);
   c.cup_check_frames =
       node.declare_parameter("approach.cup_check_frames", c.cup_check_frames, descriptor);
   c.cup_check_min_found =
       node.declare_parameter("approach.cup_check_min_found", c.cup_check_min_found, descriptor);
+  c.cup_check_min_absent =
+      node.declare_parameter("approach.cup_check_min_absent", c.cup_check_min_absent, descriptor);
   c.offset_xy = node.declare_parameter("approach.offset_xy", c.offset_xy, descriptor);
   c.cup_source = node.declare_parameter("approach.cup_source", c.cup_source, descriptor);
   c.other_arm_return_sequence = node.declare_parameter(
