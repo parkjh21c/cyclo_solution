@@ -845,6 +845,19 @@ TEST_F(DemoTest, EmptyCupGraspWaitsForTheOperatorWithoutStageRetry) {
   EXPECT_TRUE(finished.get().result->success);
   EXPECT_EQ(pick_cup->runs, 2); // r runs menu 6 again.
 }
+TEST_F(DemoTest, MovedCupWaitsForTheOperatorWithoutStageRetry) {
+  refine->failures = 1;
+  refine->failure = "CUP_MOVED"; // Cup check: rim not found or too far; the cell is still held.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "CUP_MOVED");
+  EXPECT_EQ(result.get().result->last_completed_stage, "APPROACH_CUP");
+  EXPECT_EQ(refine->runs, 1);
+  EXPECT_TRUE(demo_operator_only("REFINE_CUP", "CUP_MOVED"));
+  EXPECT_FALSE(demo_can_retry("REFINE_CUP", "CUP_MOVED"));
+}
 TEST_F(DemoTest, ExhaustedObservationRetriesResumeWithoutRepicking) {
   approach->failures = 3;
   auto goal = send(); ASSERT_TRUE(goal);

@@ -150,6 +150,135 @@ TEST(ApproachGeometry, AcceptsOnlyKnownCupSources) {
   EXPECT_FALSE(config.validate("left").empty());
 }
 
+TEST(ApproachGeometry, CupCheckSettingsAreValidated) {
+  ApproachConfig config = test_approach_config();
+  EXPECT_TRUE(config.validate("left").empty()); // Default off with refine_observe true.
+  config.refine_observe = false;
+  for (const std::string mode : {"off", "log", "on"}) {
+    config.cup_check = mode;
+    EXPECT_TRUE(config.validate("left").empty()) << mode;
+  }
+  config.refine_observe = true; // The check runs only before the in-place release.
+  EXPECT_FALSE(config.validate("left").empty());
+  config.refine_observe = false;
+  config.cup_check = "maybe";
+  EXPECT_FALSE(config.validate("left").empty());
+  config.cup_check = "on";
+  const auto valid = config;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (const auto & baseline : std::vector<std::vector<double>>{{.001}, {.021, 0}, {nan, 0}}) {
+    config.cup_check_baseline_xy = baseline;
+    EXPECT_FALSE(config.validate("left").empty()) << baseline.size();
+  }
+  config = valid;
+  for (const auto & [release, correct] : std::vector<std::pair<double, double>>{
+           {0., .03}, {.03, .03}, {.01, .036}, {nan, .03}}) {
+    config.cup_check_release_max = release;
+    config.cup_check_correct_max = correct;
+    EXPECT_FALSE(config.validate("left").empty()) << release << " " << correct;
+  }
+  config = valid;
+  for (const auto & [frames, found] : std::vector<std::pair<int, int>>{{10, 0}, {10, 11}, {31, 6}}) {
+    config.cup_check_frames = frames;
+    config.cup_check_min_found = found;
+    EXPECT_FALSE(config.validate("left").empty()) << frames << " " << found;
+  }
+  config = valid;
+  for (double wait : {0., 3.5, nan}) {
+    config.cup_check_wait = wait;
+    EXPECT_FALSE(config.validate("left").empty()) << wait;
+  }
+  config.cup_check_wait = 3;
+  EXPECT_TRUE(config.validate("left").empty());
+}
+
+TEST(ApproachGeometry, CupCheckParametersLoadReadOnly) {
+  const auto options = cup_speed_options({rclcpp::Parameter("approach.cup_check", "log"),
+      rclcpp::Parameter("approach.cup_check_baseline_xy", std::vector<double>{-.005, -.009}),
+      rclcpp::Parameter("approach.cup_check_release_max", .012),
+      rclcpp::Parameter("approach.cup_check_frames", 8),
+      rclcpp::Parameter("approach.cup_check_min_found", 5)});
+  auto node = std::make_shared<rclcpp::Node>("approach_cup_check_config", options);
+  const auto config = load_approach_config(*node, SpeedConfig(*node));
+  EXPECT_EQ(config.cup_check, "log");
+  EXPECT_EQ(config.cup_check_baseline_xy, (std::vector<double>{-.005, -.009}));
+  EXPECT_DOUBLE_EQ(config.cup_check_release_max, .012);
+  EXPECT_EQ(config.cup_check_frames, 8);
+  EXPECT_EQ(config.cup_check_min_found, 5);
+  EXPECT_TRUE(node->describe_parameter("approach.cup_check").read_only);
+  EXPECT_TRUE(node->describe_parameter("approach.cup_check_frames").read_only);
+  auto defaults = std::make_shared<rclcpp::Node>("approach_cup_check_defaults", cup_speed_options());
+  const auto loaded = load_approach_config(*defaults, SpeedConfig(*defaults));
+  EXPECT_EQ(loaded.cup_check, "off");
+  EXPECT_EQ(loaded.cup_check_frames, 10);
+  EXPECT_EQ(loaded.cup_check_min_found, 6);
+  EXPECT_DOUBLE_EQ(loaded.cup_check_correct_max, .030);
+  EXPECT_DOUBLE_EQ(loaded.cup_check_wait, 1.0);
+}
+
+// Found frames with -2/0/+2 mm jitter around raw (dx, dy) mm; NOT_FOUND frames carry junk.
+std::vector<RimSample> rim_frames(int found, int total, double dx_mm, double dy_mm) {
+  std::vector<RimSample> samples;
+  for (int i = 0; i < total; ++i) {
+    const double jitter = (i % 3 - 1) * .002;
+    if (i < found) samples.push_back({true, dx_mm / 1000 + jitter, dy_mm / 1000 - jitter});
+    else samples.push_back({false, .5, -.5});
+  }
+  return samples;
+}
+
+RimCheck judge_frames(const std::vector<RimSample> & samples) {
+  return judge_cup_rim(samples, -.006, -.008, .010, .030, 6); // approach.yaml values.
+}
+
+TEST(CupRimCheck, ReleasesNearTheBaseline) {
+  const auto check = judge_frames(rim_frames(8, 10, -5, -9));
+  EXPECT_EQ(check.verdict, RimVerdict::Release) << check.detail;
+  EXPECT_NEAR(check.dx, .001, 1e-9);
+  EXPECT_NEAR(check.dy, -.001, 1e-9);
+  EXPECT_EQ(check.found, 8);
+  EXPECT_EQ(check.frames, 10);
+  EXPECT_EQ(check.detail.rfind("RELEASE", 0), 0u);
+}
+
+TEST(CupRimCheck, CorrectsAModerateOffset) {
+  const auto check = judge_frames(rim_frames(10, 10, 14, -8));
+  EXPECT_EQ(check.verdict, RimVerdict::Correct) << check.detail;
+  EXPECT_NEAR(check.dx, .020, 1e-9);
+  EXPECT_NEAR(check.dy, 0, 1e-9);
+  EXPECT_NEAR(check.distance, .020, 1e-9);
+}
+
+TEST(CupRimCheck, StopsWhenTooFewFramesAreFound) {
+  const auto check = judge_frames(rim_frames(5, 10, -6, -8));
+  EXPECT_EQ(check.verdict, RimVerdict::Stop);
+  EXPECT_EQ(check.found, 5);
+  EXPECT_NE(check.detail.find("not found: 5/10"), std::string::npos) << check.detail;
+  EXPECT_EQ(judge_frames({}).verdict, RimVerdict::Stop);
+}
+
+TEST(CupRimCheck, StopsWhenTheCupMovedTooFar) {
+  const auto check = judge_frames(rim_frames(10, 10, 30, -8));
+  EXPECT_EQ(check.verdict, RimVerdict::Stop);
+  EXPECT_NEAR(check.distance, .036, 1e-9);
+  EXPECT_NE(check.detail.find("moved too far"), std::string::npos) << check.detail;
+}
+
+TEST(CupRimCheck, SubtractsTheBaselineFromPerAxisEvenCountMedians) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  // Found x .001 .002 .003 .010 -> .0025; y 0 0 .004 .004 -> .002. Junk is ignored.
+  const std::vector<RimSample> samples{{true, .001, 0}, {true, .010, .004}, {false, .5, .5},
+      {true, .002, 0}, {true, nan, 0}, {true, .003, .004}};
+  const auto check = judge_cup_rim(samples, .0005, .001, .010, .030, 4);
+  EXPECT_EQ(check.found, 4);
+  EXPECT_EQ(check.frames, 6);
+  EXPECT_NEAR(check.dx, .002, 1e-12);
+  EXPECT_NEAR(check.dy, .001, 1e-12);
+  EXPECT_NEAR(check.distance, std::hypot(.002, .001), 1e-12);
+  EXPECT_EQ(check.verdict, RimVerdict::Release);
+  EXPECT_EQ(judge_cup_rim(samples, 0, 0, .010, .030, 5).verdict, RimVerdict::Stop);
+}
+
 TEST(HeadCupTracking, SavesOnlyConfiguredSource) {
   HeadCupTracker tracker({.08, .005, .15, "wrist_left_init"});
   CupState sample;
@@ -640,6 +769,38 @@ protected:
     std::this_thread::sleep_for(1ms);
   }
 
+  // wrist_cup_check.py frame: rim center (saved cup + mm offset) at the saved rim height.
+  void rim_check(bool found, double dx_mm, double dy_mm) {
+    msg::CupObservation o;
+    o.header.frame_id = robot.planning_frame;
+    o.header.stamp = node->now();
+    o.source = "wrist_left_check";
+    o.cup_id = "cup";
+    o.observation_type = msg::CupObservation::BODY;
+    o.valid = found;
+    o.body_position.x = .54 + dx_mm / 1000;
+    o.body_position.y = dy_mm / 1000;
+    o.body_position.z = .84 + config.cup_height / 2;
+    o.inner_radius = config.inner_radius;
+    o.position_error = .09;
+    o.confidence = .8;
+    context->observe_cup(o);
+    std::this_thread::sleep_for(1ms);
+  }
+
+  // Saved cup at (.54, 0, .84) and the cup check enabled; returns once CHECK_CUP_RIM began.
+  void start_cup_check(const std::string & mode, bool execute = true) {
+    config.refine_observe = false;
+    config.cup_check = mode;
+    tcp_for_refinement(); // TCP (.5, 0, 1): above the saved rim at .9225.
+    observe("head", 0, true, .09, 3);
+    std::string reason;
+    ASSERT_TRUE(refinement->start("left", "cup", reason, execute)) << reason;
+    feedback();
+    refinement->tick();
+    ASSERT_EQ(context->snapshot().phase, "CHECK_CUP_RIM") << refinement->result().detail;
+  }
+
   rclcpp::Node::SharedPtr node;
   Config robot = [] {
     Config c;
@@ -739,6 +900,123 @@ TEST_F(ApproachFixture, RefinementWithoutObservationOpensInPlace) {
   ASSERT_EQ(executor.steps.size(), 1u); // No wrist input, tilt, correction or lowering.
   EXPECT_EQ(executor.steps[0].name, "OPEN_GRIPPER");
   EXPECT_EQ(executor.steps[0].target, std::vector<double>{config.refine_gripper_open});
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckReleasesInPlaceNearTheBaseline) {
+  start_cup_check("on");
+  for (int i = 0; i < config.cup_check_frames && executor.steps.empty(); ++i) {
+    feedback();
+    // +-2 mm noise, one NOT_FOUND: median (-5, -9) mm, (1, -1) mm after the baseline.
+    rim_check(i != 3, -5 + (i % 3 - 1) * 2.0, -9);
+    refinement->tick();
+  }
+  ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
+  EXPECT_EQ(executor.steps[0].name, "OPEN_GRIPPER");
+  EXPECT_EQ(refinement->result().detail.rfind("Cup check (on): RELEASE", 0), 0u);
+  complete();
+  feedback();
+  refinement->tick();
+  EXPECT_TRUE(refinement->result().sequence_completed) << refinement->result().detail;
+  EXPECT_NE(refinement->result().detail.find("after the cup check"), std::string::npos);
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckCorrectsHorizontallyThenOpens) {
+  start_cup_check("on");
+  for (int i = 0; i < config.cup_check_frames && scene.scenes.empty(); ++i) {
+    feedback();
+    rim_check(true, 14, -8); // Offset (20, 0) mm after the baseline.
+    refinement->tick();
+  }
+  ASSERT_EQ(scene.scenes.size(), 1u) << refinement->result().detail;
+  const auto & cup = scene.scenes[0].world.collision_objects[0].primitive_poses[0].position;
+  EXPECT_NEAR(cup.x, .56, 1e-9);
+  EXPECT_NEAR(cup.y, 0, 1e-9);
+  EXPECT_NEAR(cup.z, .84, 1e-9); // Saved BODY height; only xy moves.
+  EXPECT_NEAR(refinement->estimated_cup_pose().pose.position.z, .9225, 1e-9);
+  feedback();
+  refinement->tick();
+  ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
+  const auto & step = executor.steps[0];
+  EXPECT_EQ(step.name, "CORRECT_TO_CUP_CENTER");
+  EXPECT_NEAR(step.target[0], .52, 1e-9);
+  EXPECT_NEAR(step.target[1], 0, 1e-9);
+  EXPECT_NEAR(step.target[2], 1., 1e-9); // Horizontal only.
+  complete();
+  feedback();
+  refinement->tick();
+  ASSERT_EQ(executor.steps.size(), 2u);
+  EXPECT_EQ(executor.steps[1].name, "OPEN_GRIPPER");
+  complete();
+  feedback();
+  refinement->tick();
+  EXPECT_TRUE(refinement->result().sequence_completed) << refinement->result().detail;
+  EXPECT_NE(refinement->result().detail.find("correction"), std::string::npos);
+}
+
+TEST_F(ApproachFixture, CupCheckStopsWhenTheCupMovedOrIsNotFound) {
+  for (const bool far : {true, false}) {
+    start_cup_check("on");
+    for (int i = 0; i < config.cup_check_frames && refinement->running(); ++i) {
+      feedback();
+      if (far) rim_check(true, 30, -8); // 36 mm after the baseline.
+      else rim_check(i < 5, -6, -8);    // Only 5 of 10 FOUND.
+      refinement->tick();
+    }
+    EXPECT_EQ(refinement->result().code, "CUP_MOVED") << far;
+    EXPECT_NE(refinement->result().detail.find(far ? "moved too far" : "not found: 5/10"),
+        std::string::npos) << refinement->result().detail;
+    EXPECT_TRUE(executor.steps.empty());
+    EXPECT_TRUE(scene.scenes.empty());
+  }
+}
+
+TEST_F(ApproachFixture, CupCheckLogModeReleasesWhateverTheVerdict) {
+  start_cup_check("log");
+  for (int i = 0; i < config.cup_check_frames && executor.steps.empty(); ++i) {
+    feedback();
+    rim_check(true, 14, -8);
+    refinement->tick();
+  }
+  ASSERT_EQ(executor.steps.size(), 1u) << refinement->result().detail;
+  EXPECT_EQ(executor.steps[0].name, "OPEN_GRIPPER");
+  EXPECT_EQ(refinement->result().detail.rfind("Cup check (log): CORRECT", 0), 0u);
+  EXPECT_TRUE(scene.scenes.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckWithoutFramesNeverMoves) {
+  config.cup_check_wait = .02;
+  start_cup_check("on");
+  std::this_thread::sleep_for(25ms);
+  feedback();
+  refinement->tick();
+  EXPECT_EQ(refinement->result().code, "WRIST_INPUT_MISSING");
+  EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckWithoutSavedCupFails) {
+  config.refine_observe = false;
+  config.cup_check = "on";
+  tcp_for_refinement();
+  std::string reason;
+  ASSERT_TRUE(refinement->start("left", "cup", reason, true));
+  feedback();
+  refinement->tick();
+  EXPECT_EQ(refinement->result().code, "CUP_NOT_FOUND");
+  EXPECT_TRUE(executor.steps.empty());
+}
+
+TEST_F(ApproachFixture, CupCheckPreviewJudgesWithoutMoving) {
+  start_cup_check("on", false);
+  for (int i = 0; i < config.cup_check_frames && refinement->running(); ++i) {
+    rim_check(true, 14, -8);
+    refinement->tick();
+  }
+  EXPECT_TRUE(refinement->result().sequence_completed) << refinement->result().detail;
+  EXPECT_EQ(context->snapshot().phase, "CORRECTION_PREVIEW_READY");
+  EXPECT_EQ(refinement->result().detail.rfind("Cup check (on): CORRECT", 0), 0u);
+  EXPECT_TRUE(executor.steps.empty());
   EXPECT_TRUE(scene.scenes.empty());
 }
 

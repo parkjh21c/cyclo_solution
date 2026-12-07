@@ -21,7 +21,7 @@
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | 1 | 인식 노드 `wrist_cup_check` (발행만) | 커밋 `9ef7c9e`, 로봇 확인 완료, **push 전** |
-| 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 규칙 확인 대기 |
+| 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 구현 완료, **빌드 전, 로봇 미확인** |
 | 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 미착수 |
 
 ## 1단계 구성 (`9ef7c9e`)
@@ -53,6 +53,8 @@
 6. 보정 이동은 기존 `CORRECT_TO_CUP_CENTER`를 재사용한다.
 7. gtest 3경우: 그대로 / 보정 / 멈춤
 8. 참고할 기존 패턴: 컵 픽 복구 커밋 `475c58e`(`pick_cup_motion.cpp`, `demo_recovery.hpp`)
+
+스위치 `approach.cup_check`: `off`는 기존대로 바로 놓기, `log`는 판정만 로그에 남기고 기존대로 놓기, `on`은 판정대로 놓기 / 보정 후 놓기 / `CUP_MOVED` 멈춤 (`refine_observe: false`일 때만 쓸 수 있다).
 
 ## 분석 도구 (`tools/cup_check/`, 오프라인 bag 분석용, ROS 컨테이너에서 실행)
 

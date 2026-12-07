@@ -101,6 +101,31 @@ std::string ApproachConfig::validate(const std::string & arm) const {
   if (!std::isfinite(gripper_scale) || gripper_scale <= 0 || gripper_scale > 1) {
     return "Invalid gripper_scale (0 < scale <= 1)";
   }
+  if (cup_check != "off" && cup_check != "log" && cup_check != "on") {
+    return "Cup check must be off, log or on";
+  }
+  if (cup_check_baseline_xy.size() != 2 ||
+      !std::all_of(cup_check_baseline_xy.begin(),
+          cup_check_baseline_xy.end(),
+          [](double x) {
+            return std::isfinite(x) && std::abs(x) <= .02;
+          })) {
+    return "Cup check baseline must be 2 finite values within 0.02 m";
+  }
+  // The wrist_cup_check node searches 0.035 m around the saved rim.
+  if (!std::isfinite(cup_check_release_max) || !std::isfinite(cup_check_correct_max) ||
+      cup_check_release_max <= 0 || cup_check_release_max >= cup_check_correct_max ||
+      cup_check_correct_max > .035) {
+    return "Cup check limits must be 0 < release_max < correct_max <= 0.035 m";
+  }
+  if (cup_check_min_found < 1 || cup_check_min_found > cup_check_frames ||
+      cup_check_frames > 30 || !std::isfinite(cup_check_wait) || cup_check_wait <= 0 ||
+      cup_check_wait > 3) {
+    return "Cup check needs 1 <= min_found <= frames <= 30 and 0 < wait <= 3 s";
+  }
+  if (cup_check != "off" && refine_observe) {
+    return "Cup check applies only to the in-place release (refine_observe false)";
+  }
   return {};
 }
 
@@ -144,6 +169,16 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
   number("refine_search_timeout", c.refine_search_timeout);
   c.refine_observe =
       node.declare_parameter("approach.refine_observe", c.refine_observe, descriptor);
+  c.cup_check = node.declare_parameter("approach.cup_check", c.cup_check, descriptor);
+  c.cup_check_baseline_xy = node.declare_parameter(
+      "approach.cup_check_baseline_xy", c.cup_check_baseline_xy, descriptor);
+  number("cup_check_release_max", c.cup_check_release_max);
+  number("cup_check_correct_max", c.cup_check_correct_max);
+  number("cup_check_wait", c.cup_check_wait);
+  c.cup_check_frames =
+      node.declare_parameter("approach.cup_check_frames", c.cup_check_frames, descriptor);
+  c.cup_check_min_found =
+      node.declare_parameter("approach.cup_check_min_found", c.cup_check_min_found, descriptor);
   c.offset_xy = node.declare_parameter("approach.offset_xy", c.offset_xy, descriptor);
   c.cup_source = node.declare_parameter("approach.cup_source", c.cup_source, descriptor);
   c.other_arm_return_sequence = node.declare_parameter(

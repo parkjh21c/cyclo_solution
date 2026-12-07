@@ -18,8 +18,10 @@ inline bool demo_can_retry(const std::string & stage, const std::string & code) 
   return false;
 }
 
-// Already retried inside the stage: wait for the operator (resume), no stage retry.
+// Already retried inside the stage, or the cup moved with the cell still held:
+// wait for the operator (resume), no stage retry.
 inline bool demo_operator_only(const std::string & stage, const std::string & code) {
-  return stage == "PICK_CUP" && code == "CUP_GRASP_EMPTY";
+  return (stage == "PICK_CUP" && code == "CUP_GRASP_EMPTY") ||
+         (stage == "REFINE_CUP" && code == "CUP_MOVED");
 }
 } // namespace demo_1f

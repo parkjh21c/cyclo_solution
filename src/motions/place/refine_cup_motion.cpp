@@ -106,6 +106,9 @@ void RefineCupMotion::reset() {
   gripper_settle_started_.reset();
   refinement_start_.reset();
   tilt_origin_.reset();
+  saved_cup_.reset();
+  rim_samples_.clear();
+  cup_check_note_.clear();
 }
 
 void RefineCupMotion::tick() {
@@ -268,14 +271,23 @@ void RefineCupMotion::tick() {
     result_.detail = config_.refine_observe ?
         "TCP centered, lowered and gripper opened; object landing is not verified" :
         "Gripper opened at the approach pose without wrist observation; landing is not verified";
+    if (!cup_check_note_.empty()) result_.detail = cup_check_note_ + "; landing is not verified";
     phase("RELEASE_COMPLETE");
+    return;
+  }
+  if (phase_ == "CHECK_CUP_RIM") {
+    check_cup_rim();
     return;
   }
   if (phase_ != "FIND_WRIST_RIM") {
     return;
   }
   if (!config_.refine_observe) {
-    release_in_place();
+    if (config_.cup_check == "off") {
+      release_in_place();
+    } else {
+      begin_cup_check();
+    }
     return;
   }
   find_wrist_target();
@@ -311,6 +323,138 @@ void RefineCupMotion::release_in_place() {
     return;
   }
   open_gripper();
+}
+
+bool RefineCupMotion::record_correction_start(const geometry_msgs::msg::PoseStamped & tcp) {
+  // Correction replans require every joint to remain at this start.
+  refinement_start_ = tcp;
+  correction_start_joints_.clear();
+  const auto snapshot = context_.snapshot();
+  for (const auto & [side, arm] : robot_.arms) {
+    auto names = arm.joints;
+    names.push_back(arm.gripper_joint);
+    for (const auto & name : names) {
+      const auto joint = snapshot.joints.find(name);
+      if (joint == snapshot.joints.end()) {
+        fail("ROBOT_NOT_READY", "Missing joint feedback: " + name);
+        return false;
+      }
+      correction_start_joints_[name] = joint->second.position;
+    }
+  }
+  return true;
+}
+
+void RefineCupMotion::begin_cup_check() {
+  // The same saved cup that APPROACH_CUP aimed at; its BODY Z is the cup middle.
+  std::string reason;
+  saved_cup_ = context_.tracked_head_cup(cup_id_, config_.max_age, reason);
+  if (!saved_cup_) {
+    fail("CUP_NOT_FOUND", reason);
+    return;
+  }
+  rim_samples_.clear();
+  last_wrist_stamp_ = 0;
+  phase("CHECK_CUP_RIM"); // Only frames acquired after this point count.
+}
+
+void RefineCupMotion::check_cup_rim() {
+  const auto & saved = saved_cup_->observation.body_position;
+  const auto observation = context_.cup_observation(cup_id_, "wrist_left_check");
+  if (observation && observation->received >= phase_started_ &&
+      context_.cup_acquired_after(*observation, phase_started_)) {
+    const auto & input = observation->observation;
+    const int64_t stamp = rclcpp::Time(input.header.stamp).nanoseconds();
+    if (stamp != last_wrist_stamp_) {
+      last_wrist_stamp_ = stamp;
+      rim_samples_.push_back(
+          {input.valid, input.body_position.x - saved.x, input.body_position.y - saved.y});
+    }
+  }
+  const int frames = static_cast<int>(rim_samples_.size());
+  if (frames < config_.cup_check_frames && elapsed(phase_started_) < config_.cup_check_wait) {
+    result_.detail = "Checking cup rim: " + std::to_string(frames) + "/" +
+                     std::to_string(config_.cup_check_frames) + " frames";
+    return;
+  }
+  if (frames == 0) {
+    fail("WRIST_INPUT_MISSING", "No wrist_left_check frame within " +
+        std::to_string(config_.cup_check_wait) + " s; is wrist_cup_check running?");
+    return;
+  }
+  const auto & baseline = config_.cup_check_baseline_xy;
+  const auto check = judge_cup_rim(rim_samples_, baseline[0], baseline[1],
+      config_.cup_check_release_max, config_.cup_check_correct_max, config_.cup_check_min_found);
+  const std::string line = "Cup check (" + config_.cup_check + "): " + check.detail;
+  RCLCPP_INFO(rclcpp::get_logger("handover_demo.cup"), "%s", line.c_str());
+  result_.detail = line;
+  const bool act = config_.cup_check == "on";
+  if (act && check.verdict == RimVerdict::Stop) {
+    fail("CUP_MOVED", line + "; the left hand keeps the cell; nothing moved");
+    return;
+  }
+  if (act && check.verdict == RimVerdict::Correct) {
+    correct_after_check(check, line);
+    return;
+  }
+  cup_check_note_ = (act ? "Gripper opened at the approach pose after the cup check: " :
+                           "Gripper opened at the approach pose; cup check logged only: ") + line;
+  release_in_place();
+  if (result_.state == "SUCCEEDED") {
+    result_.detail = line + "; preview: execution opens the gripper at the current pose";
+  } else if (result_.state == "RUNNING") {
+    result_.detail = line;
+  }
+}
+
+void RefineCupMotion::correct_after_check(const RimCheck & check, const std::string & line) {
+  const auto tcp = context_.pose_of(robot_.arms.at(arm_).tcp);
+  if (!tcp) {
+    fail("TCP_TF_MISSING", "Cannot read the TCP for the cup check correction");
+    return;
+  }
+  const auto & saved = saved_cup_->observation;
+  const double rim_z = saved.body_position.z + config_.cup_height / 2;
+  estimated_cup_pose_.header = saved.header;
+  estimated_cup_pose_.pose = geometry_msgs::msg::Pose{};
+  estimated_cup_pose_.pose.position.x = saved.body_position.x + check.dx;
+  estimated_cup_pose_.pose.position.y = saved.body_position.y + check.dy;
+  estimated_cup_pose_.pose.position.z = rim_z;
+  estimated_cup_pose_.pose.orientation.w = 1;
+  // Horizontal only: same TCP height and orientation, shifted by the measured offset.
+  approach_target_ = *tcp;
+  approach_target_.pose.position.x += check.dx;
+  approach_target_.pose.position.y += check.dy;
+  if (tcp->pose.position.z < rim_z + .015) {
+    fail("RELEASE_CLEARANCE", "Correction must stay at least 15mm above the saved rim");
+    return;
+  }
+  if (distance(approach_target_.pose.position, tcp->pose.position) >
+      config_.refine_max_correction) {
+    fail("CORRECTION_TOO_FAR", "Cup check target exceeds local correction distance limit");
+    return;
+  }
+  if (!execute_) {
+    result_.state = "SUCCEEDED";
+    result_.sequence_completed = true;
+    result_.detail = line + "; preview: execution corrects horizontally and opens the gripper; "
+                            "no preview motion";
+    phase("CORRECTION_PREVIEW_READY");
+    return;
+  }
+  if (!record_correction_start(*tcp)) {
+    return;
+  }
+  cup_check_note_ = "Gripper opened after a horizontal cup check correction: " + line;
+  // Replace only the demo cup model at the corrected center. Keep collision checking.
+  auto body = estimated_cup_pose_.pose;
+  body.position.z -= config_.cup_height / 2;
+  phase("PREPARE_REFINED_SCENE");
+  result_.detail = line;
+  scene_pending_ = scene_.apply(make_approach_scene(robot_, config_, body, saved.position_error));
+  if (!scene_pending_) {
+    fail("SCENE_UNAVAILABLE", "Cannot prepare corrected cup geometry");
+  }
 }
 
 void RefineCupMotion::find_wrist_target() {
@@ -383,20 +527,8 @@ void RefineCupMotion::find_wrist_target() {
     fail("TCP_TF_MISSING", "Cannot preserve measured TCP orientation");
     return;
   }
-  refinement_start_ = tcp;
-  correction_start_joints_.clear();
-  const auto snapshot = context_.snapshot();
-  for (const auto & [side, arm] : robot_.arms) {
-    auto names = arm.joints;
-    names.push_back(arm.gripper_joint);
-    for (const auto & name : names) {
-      const auto joint = snapshot.joints.find(name);
-      if (joint == snapshot.joints.end()) {
-        fail("ROBOT_NOT_READY", "Missing joint feedback: " + name);
-        return;
-      }
-      correction_start_joints_[name] = joint->second.position;
-    }
+  if (!record_correction_start(*tcp)) {
+    return;
   }
   estimated_cup_pose_.header = input.header;
   estimated_cup_pose_.pose.position = input.body_position;

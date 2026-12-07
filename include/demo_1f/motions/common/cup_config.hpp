@@ -27,6 +27,12 @@ struct ApproachConfig {
   double refine_gripper_open{0.0};
   double refine_pitch_ceiling_deg{75.0};
   bool refine_observe{true}; // false: open at the approach pose without wrist rim observation.
+  // Wrist rim check before the in-place release: off, log (judge only) or on (judge and act).
+  std::string cup_check{"off"};
+  std::vector<double> cup_check_baseline_xy{-.006, -.008}; // Rim offset of an unmoved cup, m.
+  double cup_check_release_max{.010}, cup_check_correct_max{.030}; // Offset limits, m.
+  int cup_check_frames{10}, cup_check_min_found{6};
+  double cup_check_wait{1.0}; // s to collect frames.
   std::string other_arm_return_sequence{}; // motion_sequences name; empty: approach arm moves alone
   std::string place_return_sequence{}; // Right return beside PLACE_CUP; empty: other_arm_return_sequence
   bool independent_return{true}; // demo.independent_return: the return runs as a side operation

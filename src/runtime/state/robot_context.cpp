@@ -27,6 +27,15 @@ RobotContext::RobotContext(rclcpp::Node & node, const Config & config, HeadCupTr
           queue_cup(message);
         }
       });
+  // Release-time rim check (wrist_cup_check.py): found rim center at the saved rim height.
+  wrist_check_subscription_ = node.create_subscription<msg::CupObservation>(
+      "/perception/wrist_cup_check", rclcpp::QoS(5),
+      [this](msg::CupObservation::ConstSharedPtr message) {
+        if (message->source == "wrist_left_check" &&
+            message->observation_type == msg::CupObservation::BODY) {
+          queue_cup(message);
+        }
+      });
   basket_subscription_ = node.create_subscription<geometry_msgs::msg::PoseStamped>(
       "/demo/basket_pose", rclcpp::QoS(1).transient_local(),
       [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {

@@ -84,7 +84,8 @@ private:
   Snapshot state_;
   std::map<std::string, CupState> cups_;
   HeadCupTracker head_cup_tracker_;
-  rclcpp::Subscription<msg::CupObservation>::SharedPtr cup_subscription_, wrist_subscription_;
+  rclcpp::Subscription<msg::CupObservation>::SharedPtr cup_subscription_, wrist_subscription_,
+      wrist_check_subscription_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr basket_subscription_;
   std::optional<geometry_msgs::msg::PoseStamped> basket_;
 
