@@ -51,6 +51,7 @@ void TaskManager::setup_demo_server() {
   demo_withdraw_cup_ = node_.declare_parameter<bool>("demo.withdraw_cup", false);
   demo_blend_cup_ = node_.declare_parameter<bool>("demo.blend_cup_lift_into_handover", false);
   demo_max_cell_rounds_ = node_.declare_parameter<int>("demo.max_cell_rounds", 10);
+  demo_cells_per_basket_ = node_.declare_parameter<int>("demo.cells_per_basket", 0);
   demo_basket_empty_max_age_ = node_.declare_parameter<double>("demo.basket_empty_max_age", 5.0);
   demo_prepare_pick_ = node_.declare_parameter<bool>("demo.prepare_pick_during_refine", false);
   rcl_interfaces::msg::ParameterDescriptor read_only;
@@ -65,7 +66,8 @@ void TaskManager::setup_demo_server() {
       node_.get_parameter("approach.place_return_sequence").as_string() :
       node_.declare_parameter<std::string>("approach.place_return_sequence", "", read_only);
   if (demo_max_retries_ < 0 || demo_retry_delay_ < 0 || demo_pick_timeout_ <= 0 ||
-      demo_max_cell_rounds_ < 1 || !(demo_basket_empty_max_age_ > 0)) {
+      demo_max_cell_rounds_ < 1 || demo_cells_per_basket_ < 0 ||
+      !(demo_basket_empty_max_age_ > 0)) {
     throw std::invalid_argument("Invalid demo retry/timeout parameters");
   }
   reset_demo_service_ = node_.create_service<std_srvs::srv::Trigger>("~/reset_demo",
@@ -466,6 +468,9 @@ void TaskManager::prepare_pick() {
   std::string reason;
   if (demo_stage_ == "REFINE_CUP" && demo_rounds_ + 1 >= demo_max_cell_rounds_) {
     reason = "this round reaches demo.max_cell_rounds";
+  } else if (demo_stage_ == "REFINE_CUP" && demo_cells_per_basket_ > 0 &&
+             demo_total_rounds_ + 1 >= demo_cells_per_basket_) {
+    reason = "this round reaches demo.cells_per_basket";
   } else if (pick_unsettled()) {
     reason = "an earlier pick request is still ending";
   } else if (demo_cancel_requested_ || demo_faulted_) {
@@ -957,7 +962,13 @@ void TaskManager::tick_demo() {
             left_return_deferred_ = side_active();
             if (!left_return_deferred_) start_left_return(left_return_sequence_);
           }
-          if (demo_rounds_ >= demo_max_cell_rounds_) {
+          if (demo_cells_per_basket_ > 0 && demo_total_rounds_ >= demo_cells_per_basket_) {
+            // Counted cells, no basket check: the cup section follows the last round.
+            forget_empty_grasps();
+            enter_demo_stage(demo_withdraw_cup_ ? "WITHDRAW_CUP" : "PICK_CUP");
+            RCLCPP_INFO(node_.get_logger(), "Basket check skipped: %d of %d cell rounds done",
+                demo_total_rounds_, demo_cells_per_basket_);
+          } else if (demo_rounds_ >= demo_max_cell_rounds_) {
             demo_round_limit_hit_ = true;
             finish_demo(false, "CELL_ROUND_LIMIT",
                 std::to_string(demo_rounds_) + " cell rounds reached demo.max_cell_rounds; "

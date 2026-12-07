@@ -14,6 +14,7 @@ handover_demo:
         timeout: 1.0      # s until UNKNOWN.
       pick_timeout: 180.0 # Perception, IK search, close and lift; initialization is a separate stage.
       withdraw_cup: false # true: lift both hands out of the cup after release, before PICK_CUP.
+      cells_per_basket: 3 # Cup section after this many cell rounds per cycle; 0: wrist empty-basket check.
       prepare_pick_during_refine: true # Next pick observes and plans during REFINE_CUP; moves only after it.
       left_return_after_refine: true # Left arm returns to initial (handover.yaml left_return) after REFINE_CUP.
       blend_cup_lift_into_handover: true # PICK_CUP lift runs on into cup_ready + right insert (needs cup_handover_continuous).

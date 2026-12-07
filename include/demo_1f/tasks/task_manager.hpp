@@ -227,6 +227,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_after_cycle_service_;
   void decide_empty_basket(const std::string & pick_message);
   int demo_max_cell_rounds_{10};
+  int demo_cells_per_basket_{0}; // Cup section after this many rounds per cycle; 0: basket check.
   double demo_basket_empty_max_age_{5.0};
   int demo_rounds_{0};       // Toward demo.max_cell_rounds; a resume after the limit restarts it.
   int demo_total_rounds_{0}; // Since the last start command.
