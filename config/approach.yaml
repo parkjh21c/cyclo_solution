@@ -41,6 +41,8 @@ handover_demo:
       cup_check_min_absent: 3 # Too few FOUND: this many ABSENT frames stop (CUP_MOVED); fewer is UNCLEAR (occluded) and releases.
       cup_check_wait: 1.0 # Seconds to collect frames; none at all: WRIST_INPUT_MISSING.
       cup_check_agree: 0.003 # A first CORRECT/STOP is re-checked; two corrections within this use their mean, else stop.
+      cup_moved_recoveries: 2 # CUP_MOVED (on mode): left arm home holding the cell, new cup, approach again; 0 = operator wait.
+      cup_recover_timeout: 5.0 # Seconds at the initial pose for a new cup estimate; none: CUP_NOT_FOUND, operator resume.
       refine_pitch_step_deg: 5.0
       refine_pitch_ceiling_deg: 75.0
       refine_search_timeout: 15.0

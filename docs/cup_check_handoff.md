@@ -22,7 +22,7 @@
 |---|---|---|
 | 1 | 인식 노드 `wrist_cup_check` (발행만) | 커밋 `9ef7c9e`, 로봇 확인 완료, **push 전** |
 | 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 규칙 수정(가림·기준값·재확인), 로봇 log 재확인 대기 |
-| 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 미착수 |
+| 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 구현 완료, 빌드 전, 로봇 미확인 |
 
 ## 1단계 구성 (`9ef7c9e`)
 
@@ -64,6 +64,32 @@
 10. 참고할 기존 패턴: 컵 픽 복구 커밋 `475c58e`(`pick_cup_motion.cpp`, `demo_recovery.hpp`)
 
 스위치 `approach.cup_check`: `off`는 기존대로 바로 놓기, `log`는 판정만 로그에 남기고 기존대로 놓기, `on`은 판정대로 놓기 / 보정 후 놓기 / `CUP_MOVED` 멈춤 (`refine_observe: false`일 때만 쓸 수 있다).
+
+## 3단계 자동 복구
+
+`on` 모드에서 `REFINE_CUP`이 `CUP_MOVED`로 끝나면 운영자를 기다리지 않고 복구한다(`demo_actions.cpp`). `off`/`log`는 `CUP_MOVED`가 나오지 않으므로 바뀌지 않는다.
+
+1. WARN `Cup recovery k/N: ...; left arm to the initial pose holding the cell`. 미리 보낸 픽은 `REFINE_CUP` 재시도처럼 취소한다.
+2. `left_return`(관절 단계 `left_home_via`, `left_home`만, 그리퍼 단계 없음)으로 왼팔을 초기 자세로 보낸다. 셀은 쥔 채다. 오른팔 복귀가 아직 돌면 끝난 뒤 시작한다.
+3. 도착 시각 T 이후에 찍히고 받은 새 확정 추정(`wrist_left_init` 3프레임)을 기다린다. 저장된 옛 컵은 쓰지 않는다.
+   - 시간 안에 오면 INFO `Cup recovery k/N: new cup at (x, y) mm, moved d mm from the previous saved cup` 후 `APPROACH_CUP`부터 다시. 오른팔 복귀는 다시 하지 않는다.
+   - `APPROACH_CUP`의 `FIND_CUP`도 T 이후 영상만 쓴다(재개해도 같다).
+   - 시간 초과: `CUP_NOT_FOUND`, 재개 가능(재개하면 `APPROACH_CUP`).
+   - 왼팔 복귀가 움직인 뒤 실패: 다른 side 실패처럼 끝(재개 불가). 시작 전 실패: `SIDE_BEFORE_MOTION`, 재개 가능(`REFINE_CUP`부터).
+4. N회 복구 뒤 또 `CUP_MOVED`: 기존 운영자 대기(재개 가능), 메시지에 `after N recoveries`.
+5. 횟수는 라운드 완료와 시작/재개에서 0으로. 복구 시간은 라운드 안에 들어간다(`REFINE_CUP`, `APPROACH_CUP` 시간에 합산). 피드백 phase는 `CUP_RECOVERY`. 취소하면 side 복귀도 멈추고 `CANCELLED`.
+
+값(`approach.yaml`, TaskManager가 읽음):
+
+- `cup_moved_recoveries: 2` (0~5, 0 = 기존 운영자 대기)
+- `cup_recover_timeout: 5.0` s (0 초과 30 이하)
+
+확인하지 못한 위험:
+
+- `APPROACH_CUP`이 핸드오버 직후 자세가 아니라 초기 자세에서 시작한다. 이 출발점의 경로·고정 PTP는 시험한 적 없다.
+- 초기 자세에서 쥔 셀이 손목 카메라에 보일 수 있다(`wrist_cup_init` depth_min 0.15 m). 셀을 컵으로 잘못 볼 수 있다.
+- `left_home_via`는 빈손 기준으로 맞춘 값이고, 쥔 셀은 계획에 모델링되지 않는다.
+- 첫 시험은 `on` 모드에서 컵을 일부러 옮기고, 운영자가 바로 멈출 수 있게 준비한다.
 
 ## 분석 도구 (`tools/cup_check/`, 오프라인 bag 분석용, ROS 컨테이너에서 실행)
 

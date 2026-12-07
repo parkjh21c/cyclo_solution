@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <future>
 #include <map>
@@ -65,6 +66,14 @@ void TaskManager::setup_demo_server() {
   place_return_sequence_ = node_.has_parameter("approach.place_return_sequence") ?
       node_.get_parameter("approach.place_return_sequence").as_string() :
       node_.declare_parameter<std::string>("approach.place_return_sequence", "", read_only);
+  // CUP_MOVED recovery: only TaskManager reads these approach.* keys.
+  demo_cup_recovery_limit_ =
+      node_.declare_parameter<int>("approach.cup_moved_recoveries", 2, read_only);
+  demo_cup_recover_timeout_ =
+      node_.declare_parameter<double>("approach.cup_recover_timeout", 5.0, read_only);
+  const auto recovery_error =
+      cup_recovery_config_error(demo_cup_recovery_limit_, demo_cup_recover_timeout_);
+  if (!recovery_error.empty()) throw std::invalid_argument(recovery_error);
   if (demo_max_retries_ < 0 || demo_retry_delay_ < 0 || demo_pick_timeout_ <= 0 ||
       demo_max_cell_rounds_ < 1 || demo_cells_per_basket_ < 0 ||
       !(demo_basket_empty_max_age_ > 0)) {
@@ -84,6 +93,7 @@ void TaskManager::setup_demo_server() {
         demo_cup_inserted_ = false;
         demo_completed_stage_.clear();
         demo_stage_.clear();
+        cup_fresh_after_.reset();
         context_.set_task("IDLE", "", "", "Demo record reset by operator; no motion commanded");
         response->message = "Demo checkpoint reset; no motion commanded";
       });
@@ -153,6 +163,8 @@ void TaskManager::setup_demo_server() {
         demo_retries_ = 0;
         demo_retry_wait_ = false;
         demo_stage_active_ = false;
+        demo_cup_recoveries_ = 0; // Start and resume both get the full recovery count.
+        cup_recovery_.reset();
         forget_empty_grasps(); // A resume may pick the skipped cells again.
         // Run boundary for tools/demo_run_logger.py.
         RCLCPP_INFO(node_.get_logger(), "Demo command %s accepted",
@@ -177,6 +189,7 @@ void TaskManager::setup_demo_server() {
           demo_cell_seconds_ = demo_cup_seconds_ = 0;
           demo_stage_seconds_.clear();
           left_return_seconds_ = -1; // A standalone menu 5 return is not this run's.
+          cup_fresh_after_.reset();  // A resume keeps it: APPROACH_CUP still needs a new cup.
           demo_started_ = Clock::now();
         } else {
           demo_pick_only_ = false;
@@ -219,8 +232,9 @@ void TaskManager::start_demo_stage() {
     return;
   }
   command_head(demo_stage_); // Runs beside the stage; its outcome is only logged.
+  // After a cup recovery the right arm is already home: no second right return.
   if (demo_stage_ == "APPROACH_CUP" && side_ && demo_independent_return_ &&
-      !motion_.side_return_started() && !start_side_return(reason)) {
+      !motion_.side_return_started() && !cup_fresh_after_ && !start_side_return(reason)) {
     // Nothing moved: handled like the stage's other failures before motion.
     fail_demo_stage("SIDE_BEFORE_MOTION", reason,
         demo_can_retry(demo_stage_, "SIDE_BEFORE_MOTION"));
@@ -273,6 +287,8 @@ void TaskManager::start_demo_stage() {
     finish_demo(false, "NOT_READY", reason.empty() ? "Cup module missing" : reason, true);
     return;
   }
+  // Recovery: the cup saved before the left arm went home is never used.
+  if (demo_stage_ == "APPROACH_CUP") active_cup_motion_->require_cup_after(cup_fresh_after_);
   if (demo_stage_ == "PICK_CUP") {
     demo_cup_inserted_ = false;
     if (demo_blend_cup_) blend_cup_pick();
@@ -583,6 +599,7 @@ void TaskManager::finish_demo_now(bool success, const std::string & code,
   active_cup_motion_ = nullptr;
   demo_stage_active_ = false;
   demo_retry_wait_ = false;
+  cup_recovery_.reset();
   publish_status();
 }
 
@@ -676,7 +693,109 @@ void TaskManager::fail_demo_stage(const std::string & code,
     demo_detail_ = "Retry " + std::to_string(demo_retries_) + ": " + detail;
     return;
   }
+  if (retryable && side_ &&
+      demo_cup_recovery(demo_stage_, code, demo_cup_recoveries_, demo_cup_recovery_limit_)) {
+    start_cup_recovery(detail);
+    return;
+  }
+  if (operator_only && code == "CUP_MOVED" && demo_cup_recovery_limit_ > 0 &&
+      demo_cup_recoveries_ >= demo_cup_recovery_limit_) {
+    finish_demo(false, code, detail + "; operator wait after " +
+        std::to_string(demo_cup_recoveries_) + " recoveries", retryable);
+    return;
+  }
   finish_demo(false, code, detail, retryable);
+}
+
+void TaskManager::start_cup_recovery(const std::string & detail) {
+  const int number = ++demo_cup_recoveries_;
+  const auto count = std::to_string(number) + "/" + std::to_string(demo_cup_recovery_limit_);
+  RCLCPP_WARN(node_.get_logger(), "Cup recovery %s: %s; left arm to the initial pose holding the cell",
+      count.c_str(), detail.c_str());
+  if (pick_in_flight() && (!pick_ || !pick_->owned)) cancel_pick(); // As the REFINE_CUP retry.
+  demo_prepare_deferred_ = false;
+  demo_stage_active_ = false;
+  active_cup_motion_ = nullptr;
+  std::string reason;
+  const auto saved = context_.tracked_head_cup(demo_cup_id_, 3600.0, reason);
+  cup_recovery_ = CupRecovery{number,
+      saved ? std::optional<geometry_msgs::msg::Point>(saved->observation.body_position) :
+              std::nullopt,
+      std::nullopt, left_return_seconds_};
+  demo_detail_ = "CUP_RECOVERY " + count + ": left arm to the initial pose holding the cell";
+  context_.set_phase("CUP_RECOVERY", demo_completed_stage_);
+  // left_return has joint steps only: the gripper stays closed on the cell.
+  left_return_sequence_ = "left_return";
+  left_return_deferred_ = side_active(); // A running right return keeps the slot first.
+  if (!left_return_deferred_ && !start_left_return(left_return_sequence_)) {
+    finish_demo(false, "SIDE_BEFORE_MOTION", "Cup recovery " + count +
+        ": left arm return not started; the left hand still holds the cell above the moved cup",
+        true);
+  }
+}
+
+void TaskManager::tick_cup_recovery() {
+  auto & recovery = *cup_recovery_;
+  const auto count =
+      std::to_string(recovery.number) + "/" + std::to_string(demo_cup_recovery_limit_);
+  if (!recovery.arrived) {
+    if (left_return_deferred_) {
+      demo_detail_ = "CUP_RECOVERY " + count + ": waiting for the right arm return first";
+      return;
+    }
+    if (side_active()) {
+      demo_detail_ = "CUP_RECOVERY " + count + ": left arm to the initial pose holding the cell";
+      return;
+    }
+    const auto side = side_->result();
+    if (!side_left_return_ || side_->active_arm() != "left" ||
+        side.state != ExecutionState::Succeeded) {
+      // After-motion failures already ended the demo through side_failure_.
+      finish_demo(false, "SIDE_BEFORE_MOTION", "Cup recovery " + count +
+          ": left arm return did not run (" + side.code + ": " + side.detail +
+          "); the left hand still holds the cell above the moved cup", true);
+      return;
+    }
+    recovery.arrived = Clock::now();
+    left_return_seconds_ = recovery.previous_left_seconds; // The round summary keeps its own.
+    RCLCPP_INFO(node_.get_logger(), "Cup recovery %s: left arm at the initial pose; waiting up "
+        "to %.1f s for a new cup estimate", count.c_str(), demo_cup_recover_timeout_);
+    demo_detail_ = "CUP_RECOVERY " + count + ": waiting for a new cup estimate";
+  }
+  const TimePoint arrived = *recovery.arrived;
+  std::string reason;
+  const auto cup =
+      context_.tracked_head_cup(demo_cup_id_, demo_cup_recover_timeout_ + 5.0, reason);
+  // Fresh: received and image-stamped after the arrival; the saved cup never counts.
+  const bool fresh = cup && cup->received >= arrived && context_.cup_acquired_after(*cup, arrived);
+  if (!fresh && elapsed(arrived) <= demo_cup_recover_timeout_) return;
+  const auto previous = recovery.previous;
+  demo_round_stage_seconds_["REFINE_CUP"] += elapsed(demo_stage_entered_); // Inside the round.
+  cup_fresh_after_ = arrived;
+  cup_recovery_.reset();
+  demo_retries_ = 0;
+  enter_demo_stage("APPROACH_CUP");
+  if (!fresh) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.1f", demo_cup_recover_timeout_);
+    finish_demo(false, "CUP_NOT_FOUND", "Cup recovery " + count +
+        ": no new confirmed cup estimate within " + text +
+        " s after the left arm reached the initial pose (still holding the cell): " +
+        (reason.empty() ? "only the cup saved before the recovery" : reason) +
+        "; place the cup in view of the left wrist camera and resume (APPROACH_CUP)", true);
+    return;
+  }
+  const auto & p = cup->observation.body_position;
+  if (previous) {
+    RCLCPP_INFO(node_.get_logger(), "Cup recovery %s: new cup at (%.0f, %.0f) mm, moved %.0f mm "
+        "from the previous saved cup", count.c_str(), p.x * 1000, p.y * 1000,
+        std::hypot(p.x - previous->x, p.y - previous->y) * 1000);
+  } else {
+    RCLCPP_INFO(node_.get_logger(), "Cup recovery %s: new cup at (%.0f, %.0f) mm, no previous "
+        "saved cup to compare", count.c_str(), p.x * 1000, p.y * 1000);
+  }
+  context_.set_phase(demo_stage_, demo_completed_stage_);
+  demo_detail_ = "Starting " + demo_stage_;
 }
 
 void TaskManager::enter_demo_stage(const std::string & stage) {
@@ -714,6 +833,8 @@ void TaskManager::finish_cell_round() {
       side_text, left_text);
   side_return_seconds_ = left_return_seconds_ = -1;
   demo_round_stage_seconds_.clear();
+  demo_cup_recoveries_ = 0; // Each round gets the full recovery count.
+  cup_fresh_after_.reset();
   enter_demo_stage("PICK_DYNAMIXEL");
 }
 
@@ -793,6 +914,8 @@ void TaskManager::tick_demo() {
   }
   if (demo_retry_wait_) {
     if (Clock::now() >= demo_deadline_) demo_retry_wait_ = false;
+  } else if (cup_recovery_) {
+    tick_cup_recovery();
   } else if (!demo_stage_active_ && place_return_gate_) {
     tick_place_return_gate();
   } else if (!demo_stage_active_) {
@@ -924,7 +1047,8 @@ void TaskManager::tick_demo() {
         fail_demo_stage(code.empty() ? "EXECUTION_FAILED" : code, detail, retryable);
       } else {
         const double stage_seconds = elapsed(demo_stage_entered_);
-        if (is_cell_stage(demo_stage_)) demo_round_stage_seconds_[demo_stage_] = stage_seconds;
+        // Summed: a cup recovery runs APPROACH_CUP and REFINE_CUP again in the same round.
+        if (is_cell_stage(demo_stage_)) demo_round_stage_seconds_[demo_stage_] += stage_seconds;
         if (is_cup_stage(demo_stage_)) demo_cup_seconds_ += stage_seconds;
         if (!is_cell_stage(demo_stage_)) demo_stage_seconds_.emplace_back(demo_stage_, stage_seconds);
         demo_completed_stage_ = demo_stage_;
@@ -1018,15 +1142,16 @@ void TaskManager::tick_demo() {
   if (demo_goal_ && elapsed(last_publish_) >= .2) {
     auto feedback = std::make_shared<DemoAction::Feedback>();
     feedback->stage = demo_stage_;
-    feedback->phase = demo_retry_wait_ ? "RECOVERY_WAIT" : demo_stage_ == "PICK_DYNAMIXEL" ?
-        (pick_ ? pick_->phase : std::string()) : context_.snapshot().phase;
+    feedback->phase = demo_retry_wait_ ? "RECOVERY_WAIT" : cup_recovery_ ? "CUP_RECOVERY" :
+        demo_stage_ == "PICK_DYNAMIXEL" ? (pick_ ? pick_->phase : std::string()) :
+        context_.snapshot().phase;
     const bool in_round = !demo_pick_only_ && !demo_initial_only_ && is_cell_stage(demo_stage_);
     feedback->detail = in_round
         ? "Round " + std::to_string(demo_total_rounds_ + 1) + ": " + demo_detail_ : demo_detail_;
     feedback->retry_count = demo_retries_;
     feedback->holding_state = "UNVERIFIED";
     demo_goal_->publish_feedback(feedback);
-    context_.set_task(demo_retry_wait_ ? "RECOVERING" : "RUNNING", "right_to_left", "",
+    context_.set_task(demo_retry_wait_ || cup_recovery_ ? "RECOVERING" : "RUNNING", "right_to_left", "",
         feedback->detail);
   }
 }

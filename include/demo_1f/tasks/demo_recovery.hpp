@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <string>
 
 namespace demo_1f {
@@ -23,5 +24,20 @@ inline bool demo_can_retry(const std::string & stage, const std::string & code) 
 inline bool demo_operator_only(const std::string & stage, const std::string & code) {
   return (stage == "PICK_CUP" && code == "CUP_GRASP_EMPTY") ||
          (stage == "REFINE_CUP" && code == "CUP_MOVED");
+}
+
+// CUP_MOVED with recoveries left: left arm home holding the cell, new cup, APPROACH_CUP again.
+inline bool demo_cup_recovery(
+    const std::string & stage, const std::string & code, int used, int limit) {
+  return stage == "REFINE_CUP" && code == "CUP_MOVED" && used < limit;
+}
+
+// Empty when approach.cup_moved_recoveries and approach.cup_recover_timeout are valid.
+inline std::string cup_recovery_config_error(int recoveries, double timeout) {
+  if (recoveries < 0 || recoveries > 5) return "approach.cup_moved_recoveries must be 0..5";
+  if (!std::isfinite(timeout) || timeout <= 0 || timeout > 30) {
+    return "approach.cup_recover_timeout must be in (0, 30] s";
+  }
+  return {};
 }
 } // namespace demo_1f

@@ -9,6 +9,7 @@ class ApproachCupMotion final : public CupMotion {
 public:
   using CupMotion::CupMotion;
   void tick() override;
+  void require_cup_after(std::optional<TimePoint> after) override { cup_after_ = after; }
 
 private:
   const char * initial_phase() const override {
@@ -22,6 +23,7 @@ private:
     start_joints_.clear();
     method_.clear();
     fixed_failure_.clear();
+    cup_after_.reset();
   }
 
   bool begin_approach();
@@ -41,5 +43,6 @@ private:
   std::map<std::string, double> start_joints_; // Arm joints when the fixed step was sent.
   geometry_msgs::msg::Pose range_target_;      // OMPL position-only goal (fallback).
   std::string method_, fixed_failure_;         // Success log; first failure for the fallback.
+  std::optional<TimePoint> cup_after_;         // Cup recovery: ignore the cup saved before this.
 };
 } // namespace demo_1f

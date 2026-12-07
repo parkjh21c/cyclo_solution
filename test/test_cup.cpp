@@ -2823,6 +2823,34 @@ TEST_F(ApproachFixture, PickNeverUsesTheCupSavedBeforeItStarted) {
   EXPECT_TRUE(scene.scenes.empty());
 }
 
+TEST_F(ApproachFixture, ApproachAfterCupRecoveryNeedsACupImageAfterTheArrival) {
+  observe("head", 0, true, .09, 3); // Saved before the left arm went home.
+  std::this_thread::sleep_for(5ms);
+  std::string reason;
+  ASSERT_TRUE(context->tracked_head_cup("cup", config.max_age, reason));
+  feedback();
+  ASSERT_TRUE(start());
+  motion->require_cup_after(Clock::now());
+  const auto started = Clock::now();
+  while (motion->running() && elapsed(started) < 1) {
+    feedback();
+    motion->tick();
+    std::this_thread::sleep_for(5ms);
+  }
+  EXPECT_EQ(motion->result().code, "CUP_NOT_FOUND");
+  EXPECT_NE(motion->result().detail.find("No new cup observation"), std::string::npos)
+      << motion->result().detail;
+  EXPECT_TRUE(executor.steps.empty());
+  // A new start clears the limit unless it is set again; new frames pass it.
+  feedback();
+  ASSERT_TRUE(start());
+  motion->require_cup_after(Clock::now());
+  observe("head", .01, true, .09, 3);
+  feedback();
+  motion->tick();
+  EXPECT_NE(context->snapshot().phase, "FIND_CUP") << motion->result().detail;
+}
+
 TEST_F(ApproachFixture, PickUsesTheCupMeasuredAfterItStarted) {
   tcp_for_refinement("left");
   initial_pose_at_zero();

@@ -245,7 +245,7 @@ void ApproachCupMotion::tick() {
     return;
   }
   double head_error = 0;
-  if (!observer_.poll(cup_id_, estimated_cup_pose_, head_error, reason)) {
+  if (!observer_.poll(cup_id_, estimated_cup_pose_, head_error, reason, cup_after_)) {
     result_.detail = reason;
     if (elapsed(phase_started_) > config_.observation_timeout) {
       fail("CUP_NOT_FOUND", reason);

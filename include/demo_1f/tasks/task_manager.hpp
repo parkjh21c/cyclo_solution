@@ -198,6 +198,21 @@ private:
   double demo_retry_delay_{1.0}, demo_pick_timeout_{180.0};
   TimePoint demo_deadline_{}, demo_stage_started_{};
 
+  // REFINE_CUP CUP_MOVED: left arm home holding the cell, new cup, APPROACH_CUP again.
+  struct CupRecovery {
+    int number{0};
+    std::optional<geometry_msgs::msg::Point> previous; // Saved cup that moved.
+    std::optional<TimePoint> arrived;                  // Left arm at the initial pose.
+    double previous_left_seconds{-1};                  // Round summary keeps the last left return.
+  };
+  void start_cup_recovery(const std::string & detail);
+  void tick_cup_recovery();
+  int demo_cup_recoveries_{0};      // Used in this round.
+  int demo_cup_recovery_limit_{2};  // approach.cup_moved_recoveries; 0: operator wait.
+  double demo_cup_recover_timeout_{5.0}; // approach.cup_recover_timeout
+  std::optional<CupRecovery> cup_recovery_;
+  std::optional<TimePoint> cup_fresh_after_; // APPROACH_CUP uses only cup images after this.
+
   // PICK_DYNAMIXEL requested at REFINE_CUP start; held before motion until released.
   bool demo_prepare_pick_{false};
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr pick_release_client_;

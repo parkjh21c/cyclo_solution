@@ -22,6 +22,10 @@ public:
   static double left_seconds(const TaskManager & manager) { return manager.left_return_seconds_; }
   static std::optional<GraspState> grasp(const TaskManager & manager) { return manager.last_grasp_; }
   static bool side_failed(const TaskManager & manager) { return manager.side_failure_.has_value(); }
+  // Cup recovery: the left arm has arrived and a new cup estimate is awaited.
+  static bool cup_waiting(const TaskManager & manager) {
+    return manager.cup_recovery_ && manager.cup_recovery_->arrived.has_value();
+  }
   static void feedback(TaskManager & manager, const Request & request,
       ffw_vision_msgs::action::PickDynamixel::Feedback::ConstSharedPtr feedback) {
     manager.on_pick_feedback(request, feedback);
@@ -203,6 +207,8 @@ public:
   std::string failure = "CUP_NOT_FOUND";
   std::string requested_arm;
   bool stall = false, refuse_ready = false, refuse_start = false;
+  std::optional<TimePoint> cup_after; // Last require_cup_after() after a start.
+  void require_cup_after(std::optional<TimePoint> after) override { cup_after = after; }
   bool is_ready_to_start(const std::string & arm, const std::string & cup_id,
       std::string & reason, bool execute = true) const override {
     if (refuse_ready) { reason = "Test readiness refusal"; return false; }
@@ -289,6 +295,9 @@ protected:
   int max_rounds = 0;       // 0 keeps the demo.max_cell_rounds default.
   bool prepare = false;     // demo.prepare_pick_during_refine; also serves /dynamixel_pick/release.
   double initial_target = .1; // Right arm initial pose target (pump reports 0).
+  int cup_recoveries = -1;    // approach.cup_moved_recoveries; -1 keeps the default (2).
+  double cup_timeout = 0;     // approach.cup_recover_timeout; 0 keeps the default (5 s).
+  std::optional<geometry_msgs::msg::Point> cup_at; // Head BODY cup fed on every pump.
   bool manual_cancel = false, refuse_release = false;
   int early_picks = 0;      // Requests with hold_before_motion.
   int pumps = 0;
@@ -321,6 +330,8 @@ protected:
             std::vector<std::string>{"APPROACH_CUP", "REFINE_CUP", "PICK_CUP", "PLACE_CUP",
                 "/approach_cup", "/refine_cup", "/pick_cup", "/place_cup"})};
     if (max_rounds > 0) overrides.emplace_back("demo.max_cell_rounds", max_rounds);
+    if (cup_recoveries >= 0) overrides.emplace_back("approach.cup_moved_recoveries", cup_recoveries);
+    if (cup_timeout > 0) overrides.emplace_back("approach.cup_recover_timeout", cup_timeout);
     if (blend) {
       overrides.emplace_back("demo.blend_cup_lift_into_handover", true);
       overrides.emplace_back("demo.head_poses.look_middle",
@@ -467,7 +478,26 @@ protected:
   }
   double right_grip = 0;    // Right gripper feedback (rad)
   double head_velocity = 0; // head_joint2 feedback (rad/s)
+  // One head BODY frame now; three stable frames confirm the tracked cup.
+  void feed_cup(double x, double y) {
+    msg::CupObservation o;
+    o.header.frame_id = config.planning_frame;
+    o.header.stamp = node->now();
+    o.source = "head";
+    o.cup_id = "cup";
+    o.observation_type = msg::CupObservation::BODY;
+    o.valid = true;
+    o.body_position.x = x;
+    o.body_position.y = y;
+    o.body_position.z = .75;
+    o.inner_radius = .045;
+    o.position_error = .06;
+    o.confidence = .5;
+    context->observe_cup(o);
+    std::this_thread::sleep_for(1ms);
+  }
   void pump() {
+    if (cup_at) feed_cup(cup_at->x, cup_at->y);
     sensor_msgs::msg::JointState joints;
     joints.header.stamp = node->now();
     joints.name = {"left_joint", "right_joint", "left_grip", "right_grip", "head_joint2"};
@@ -845,7 +875,44 @@ TEST_F(DemoTest, EmptyCupGraspWaitsForTheOperatorWithoutStageRetry) {
   EXPECT_TRUE(finished.get().result->success);
   EXPECT_EQ(pick_cup->runs, 2); // r runs menu 6 again.
 }
-TEST_F(DemoTest, MovedCupWaitsForTheOperatorWithoutStageRetry) {
+// approach.cup_moved_recoveries 0: CUP_MOVED waits for the operator as before.
+class DemoNoCupRecoveryTest : public DemoTest {
+protected:
+  void SetUp() override {
+    cup_recoveries = 0;
+    DemoTest::SetUp();
+  }
+};
+
+// CUP_MOVED recovery: the left return runs (fake side), a short cup wait.
+class DemoCupRecoveryTest : public DemoTest {
+protected:
+  void SetUp() override {
+    if (cup_timeout == 0) cup_timeout = 2.0;
+    DemoTest::SetUp();
+    side.left_supported = true;
+    refine->failures = 1;
+    refine->failure = "CUP_MOVED";
+  }
+  // Pumps until the left arm is home and the new cup is awaited.
+  bool cup_waiting() {
+    for (int i = 0; i < 1000; ++i) {
+      if (TaskManagerTestAccess::cup_waiting(*manager)) return true;
+      pump();
+    }
+    return false;
+  }
+};
+
+class DemoCupRecoveryTimeoutTest : public DemoCupRecoveryTest {
+protected:
+  void SetUp() override {
+    cup_timeout = .2;
+    DemoCupRecoveryTest::SetUp();
+  }
+};
+
+TEST_F(DemoNoCupRecoveryTest, MovedCupWaitsForTheOperatorWithoutStageRetry) {
   refine->failures = 1;
   refine->failure = "CUP_MOVED"; // Cup check: rim not found or too far; the cell is still held.
   auto goal = send(); ASSERT_TRUE(goal);
@@ -854,9 +921,134 @@ TEST_F(DemoTest, MovedCupWaitsForTheOperatorWithoutStageRetry) {
   ASSERT_TRUE(result.get().result->can_resume);
   EXPECT_EQ(result.get().result->error_code, "CUP_MOVED");
   EXPECT_EQ(result.get().result->last_completed_stage, "APPROACH_CUP");
+  EXPECT_EQ(result.get().result->message.find("recoveries"), std::string::npos);
   EXPECT_EQ(refine->runs, 1);
+  EXPECT_EQ(approach->runs, 1);
+  EXPECT_EQ(side.left_starts, 0);
   EXPECT_TRUE(demo_operator_only("REFINE_CUP", "CUP_MOVED"));
   EXPECT_FALSE(demo_can_retry("REFINE_CUP", "CUP_MOVED"));
+}
+
+TEST_F(DemoCupRecoveryTest, RecoveryApproachesAgainOnlyWithANewCupEstimate) {
+  for (int i = 0; i < 3; ++i) feed_cup(.40, .10); // Saved cup from before the recovery.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  ASSERT_TRUE(cup_waiting());
+  // The left arm went home holding the cell; the right arm did not return again.
+  EXPECT_EQ(side.order, (std::vector<std::string>{"right_return", "left_return"}));
+  EXPECT_EQ(refine->runs, 1);
+  for (int i = 0; i < 50; ++i) pump(); // Only the saved cup: no approach.
+  for (int i = 0; i < 300 && context->snapshot().task_state != "RECOVERING"; ++i) pump();
+  EXPECT_EQ(approach->runs, 1);
+  EXPECT_TRUE(TaskManagerTestAccess::cup_waiting(*manager));
+  EXPECT_EQ(context->snapshot().task_state, "RECOVERING");
+  geometry_msgs::msg::Point moved;
+  moved.x = .45;
+  moved.y = .12;
+  cup_at = moved;
+  wait(result);
+  EXPECT_TRUE(result.get().result->success) << result.get().result->message;
+  EXPECT_EQ(approach->runs, 2);
+  EXPECT_EQ(refine->runs, 2);
+  EXPECT_TRUE(approach->cup_after.has_value()); // FIND_CUP ignores the cup saved before.
+  ASSERT_GE(side.order.size(), 3u);
+  EXPECT_EQ(side.order[2], "left_return"); // After the round; no second right return.
+}
+
+TEST_F(DemoCupRecoveryTimeoutTest, NoNewCupEndsResumableAtApproach) {
+  for (int i = 0; i < 3; ++i) feed_cup(.40, .10); // Only the saved cup.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "CUP_NOT_FOUND");
+  EXPECT_EQ(result.get().result->last_completed_stage, "APPROACH_CUP");
+  EXPECT_NE(result.get().result->message.find("Cup recovery 1/2"), std::string::npos)
+      << result.get().result->message;
+  EXPECT_EQ(approach->runs, 1);
+  EXPECT_EQ(side.order, (std::vector<std::string>{"right_return", "left_return"}));
+  geometry_msgs::msg::Point moved;
+  moved.x = .45;
+  cup_at = moved;
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
+  EXPECT_EQ(approach->runs, 2);
+  EXPECT_TRUE(approach->cup_after.has_value()); // The resumed approach still needs a new cup.
+  EXPECT_EQ(refine->runs, 2);
+  ASSERT_GE(side.order.size(), 3u);
+  EXPECT_EQ(side.order[2], "left_return"); // The resume sent no right return either.
+}
+
+TEST_F(DemoCupRecoveryTest, MovedAgainAfterTheLimitWaitsForTheOperator) {
+  refine->failures = 3;
+  geometry_msgs::msg::Point cup;
+  cup.x = .45;
+  cup_at = cup; // A new estimate after every recovery.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "CUP_MOVED");
+  EXPECT_NE(result.get().result->message.find("after 2 recoveries"), std::string::npos)
+      << result.get().result->message;
+  EXPECT_EQ(side.left_starts, 2);
+  EXPECT_EQ(approach->runs, 3);
+  EXPECT_EQ(refine->runs, 3);
+  EXPECT_EQ(static_cast<int>(std::count(side.order.begin(), side.order.end(), "right_return")), 1);
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
+  EXPECT_EQ(refine->runs, 4); // The operator resume checks the cup again.
+}
+
+TEST_F(DemoCupRecoveryTest, RefusedLeftReturnEndsResumableAtRefine) {
+  side.refuse_left = true;
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "SIDE_BEFORE_MOTION");
+  EXPECT_EQ(approach->runs, 1);
+  side.refuse_left = false;
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
+  EXPECT_EQ(refine->runs, 2); // Nothing moved: REFINE_CUP checks the cup again.
+}
+
+TEST_F(DemoCupRecoveryTest, CancelDuringTheLeftReturnStopsIt) {
+  side.stall_left = true;
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal);
+  for (int i = 0; i < 1000 && side.left_starts == 0; ++i) pump();
+  ASSERT_EQ(side.left_starts, 1);
+  for (int i = 0; i < 300 && context->snapshot().task_state != "RECOVERING"; ++i) pump();
+  EXPECT_EQ(context->snapshot().task_state, "RECOVERING");
+  EXPECT_EQ(context->snapshot().phase, "CUP_RECOVERY");
+  auto cancel = client->async_cancel_goal(goal); wait(cancel);
+  wait(result);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_EQ(result.get().result->error_code, "CANCELLED");
+  EXPECT_GE(side.cancels, 1);
+  EXPECT_EQ(approach->runs, 1);
+}
+
+TEST(DemoRecovery, CupRecoveryOnlyForMovedCupWithinTheLimit) {
+  EXPECT_TRUE(demo_cup_recovery("REFINE_CUP", "CUP_MOVED", 0, 2));
+  EXPECT_TRUE(demo_cup_recovery("REFINE_CUP", "CUP_MOVED", 1, 2));
+  EXPECT_FALSE(demo_cup_recovery("REFINE_CUP", "CUP_MOVED", 2, 2));
+  EXPECT_FALSE(demo_cup_recovery("REFINE_CUP", "CUP_MOVED", 0, 0));
+  EXPECT_FALSE(demo_cup_recovery("REFINE_CUP", "WRIST_INPUT_MISSING", 0, 2));
+  EXPECT_FALSE(demo_cup_recovery("PICK_CUP", "CUP_MOVED", 0, 2));
+  EXPECT_TRUE(cup_recovery_config_error(2, 5.0).empty());
+  EXPECT_TRUE(cup_recovery_config_error(0, 30.0).empty());
+  EXPECT_TRUE(cup_recovery_config_error(5, .1).empty());
+  EXPECT_FALSE(cup_recovery_config_error(-1, 5.0).empty());
+  EXPECT_FALSE(cup_recovery_config_error(6, 5.0).empty());
+  EXPECT_FALSE(cup_recovery_config_error(2, 0.0).empty());
+  EXPECT_FALSE(cup_recovery_config_error(2, 30.5).empty());
+  EXPECT_FALSE(cup_recovery_config_error(2, std::nan("")).empty());
 }
 TEST_F(DemoTest, ExhaustedObservationRetriesResumeWithoutRepicking) {
   approach->failures = 3;
