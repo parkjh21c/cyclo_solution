@@ -332,3 +332,140 @@ def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_
         "coverage_deg": coverage,
         "points": rim,
     }, "RIM_FIT", regions
+
+
+# Saved-cup check before the release (menu 5): rim locate + ring ray-cast, tapered cup.
+CUP_HEIGHT, CUP_R_TOP, CUP_R_BOT, CUP_WALL, CUP_FLOOR = 0.135, 0.0425, 0.0375, 0.005, 0.008
+RIM_BAND = (-0.020, 0.010)      # m; band around the saved rim height
+RIM_ANNULUS = (0.0355, 0.0445)  # m; rim top, outer/inner wall tops, +-1.5 mm noise
+RIM_SPAN = 0.035                # m; search half range around the saved center
+RING_DEPTH = 0.02               # m; top part of the cup used by the ring check
+
+
+def pixel_rays(shape, intrinsics, rotation, step=2):
+    """Base-frame ray per subsampled pixel, scaled so that origin + ray * depth is the point."""
+    fx, fy, cx, cy = intrinsics
+    v, u = np.mgrid[0:shape[0]:step, 0:shape[1]:step]
+    rays = np.stack([(u - cx) / fx, (v - cy) / fy, np.ones(u.shape)], -1).reshape(-1, 3)
+    return rays @ np.asarray(rotation, float).T
+
+
+def depth_to_points(depth, rays, origin, min_depth=0.05):
+    """Base-frame points of valid depths (meters along the optical axis) and the valid mask."""
+    with np.errstate(invalid="ignore"):
+        valid = np.isfinite(depth) & (depth > min_depth)
+    return origin + rays[valid] * depth[valid, None], valid
+
+
+def _cone_hits(origin, rays, center, r_bot, r_top, z_bot, height):
+    """Both ray depths where each ray meets the vertical cone r(z) = r_bot + k (z - z_bot)."""
+    k = (r_top - r_bot) / height
+    ox, oy = origin[0] - center[0], origin[1] - center[1]
+    a0 = r_bot + k * (origin[2] - z_bot)
+    b0 = k * rays[:, 2]
+    a = rays[:, 0] ** 2 + rays[:, 1] ** 2 - b0 * b0
+    b = 2 * (ox * rays[:, 0] + oy * rays[:, 1] - a0 * b0)
+    c = ox * ox + oy * oy - a0 * a0
+    disc = b * b - 4 * a * c
+    root = np.sqrt(np.where(disc >= 0, disc, np.nan))
+    return (-b - root) / (2 * a), (-b + root) / (2 * a)
+
+
+def expected_cup_depth(origin, rays, rim, height=CUP_HEIGHT, r_top=CUP_R_TOP, r_bot=CUP_R_BOT,
+                       wall=CUP_WALL, floor=CUP_FLOOR):
+    """Expected depth of a tapered cup with this rim center, and hit height above its bottom."""
+    z_rim, z_bot = rim[2], rim[2] - height
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t_side, _ = _cone_hits(origin, rays, rim, r_bot, r_top, z_bot, height)
+        z_side = origin[2] + t_side * rays[:, 2]
+        side = (t_side > 0) & (z_side >= z_bot) & (z_side <= z_rim)
+        t_top = (z_rim - origin[2]) / rays[:, 2]
+        r_hit = np.hypot(origin[0] + t_top * rays[:, 0] - rim[0],
+                         origin[1] + t_top * rays[:, 1] - rim[1])
+        top = (rays[:, 2] < 0) & (t_top > 0) & (r_hit <= r_top)
+        # Ray through the opening: far inner wall, or the floor if the wall hit is lower.
+        _, t_in = _cone_hits(origin, rays, rim, r_bot - wall, r_top - wall, z_bot, height)
+        z_in = origin[2] + t_in * rays[:, 2]
+        t_floor = (z_bot + floor - origin[2]) / rays[:, 2]
+        inside = np.where(z_in >= z_bot + floor, t_in, t_floor)
+        depth = np.full(len(rays), np.nan)
+        depth[top] = np.where(r_hit >= r_top - wall, t_top, inside)[top]
+        depth[side] = t_side[side]  # Front outer wall wins where the ray enters through the side.
+        hit_height = origin[2] + depth * rays[:, 2] - z_bot
+    return depth, hit_height
+
+
+def depth_counts(measured, expected, select, tol=0.010):
+    """Pixels where measured depth matches, is nearer (occluded) or farther (cup missing)."""
+    with np.errstate(invalid="ignore"):
+        valid = select & np.isfinite(expected) & np.isfinite(measured) & (measured > 0.05)
+        diff = np.where(valid, measured - expected, 0.0)
+    match = int(np.sum(valid & (np.abs(diff) <= tol)))
+    nearer = int(np.sum(valid & (diff < -tol)))
+    farther = int(np.sum(valid & (diff > tol)))
+    return match, nearer, farther
+
+
+def _xy_grid(cx, cy, half, step):
+    """Square grid of xy centers around (cx, cy)."""
+    g = np.arange(-half, half + 1e-9, step)
+    gx, gy = np.meshgrid(cx + g, cy + g)
+    return np.stack([gx.ravel(), gy.ravel()], 1)
+
+
+def _best_annulus_center(xy, centers, annulus):
+    """Center whose annulus holds the most xy points, and that vote count."""
+    r = np.hypot(xy[None, :, 0] - centers[:, None, 0], xy[None, :, 1] - centers[:, None, 1])
+    votes = ((r >= annulus[0]) & (r <= annulus[1])).sum(1)
+    i = int(np.argmax(votes))
+    return centers[i], int(votes[i])
+
+
+def locate_rim(points, rim, band=RIM_BAND, annulus=RIM_ANNULUS, span=RIM_SPAN):
+    """Rim xy offset from the saved rim by annulus voting: returns (dx, dy, votes, band_points)."""
+    rel = np.asarray(points, float) - rim
+    keep = (rel[:, 2] > band[0]) & (rel[:, 2] < band[1])
+    keep &= np.hypot(rel[:, 0], rel[:, 1]) < span + annulus[1] + 0.005
+    xy = rel[keep, :2]
+    if len(xy) < 10:
+        return 0.0, 0.0, 0, len(xy)
+    coarse, coarse_votes = _best_annulus_center(xy, _xy_grid(0.0, 0.0, span, 0.002), annulus)
+    fine, fine_votes = _best_annulus_center(xy, _xy_grid(coarse[0], coarse[1], 0.002, 0.0005),
+                                            annulus)
+    best, votes = (fine, fine_votes) if fine_votes > coarse_votes else (coarse, coarse_votes)
+    return float(best[0]), float(best[1]), votes, len(xy)
+
+
+def check_rim(depth, intrinsics, rotation, origin, rim, step=2, tol=0.010, band=RIM_BAND,
+              annulus=RIM_ANNULUS, span=RIM_SPAN, ring_depth=RING_DEPTH, height=CUP_HEIGHT,
+              r_top=CUP_R_TOP, r_bot=CUP_R_BOT):
+    """Locate the rim near the saved rim, then count ring pixels of a cup ray-cast there.
+
+    depth: HxW meters (0/NaN invalid); rotation, origin: camera optical frame in base_link.
+    """
+    origin = np.asarray(origin, float)
+    rim = np.asarray(rim, float)
+    rays = pixel_rays(depth.shape, intrinsics, rotation, step)
+    measured = np.asarray(depth, float)[::step, ::step].ravel()
+    points, _ = depth_to_points(measured, rays, origin)
+    dx, dy, votes, band_points = locate_rim(points, rim, band, annulus, span)
+    found = rim + np.array([dx, dy, 0.0])
+    expected, hit_height = expected_cup_depth(origin, rays, found, height, r_top, r_bot)
+    with np.errstate(invalid="ignore"):
+        ring = hit_height >= height - ring_depth
+    match, nearer, farther = depth_counts(measured, expected, ring, tol)
+    return {
+        "found_center_xy": found[:2],
+        "offset_xy": np.array([dx, dy]),
+        "votes": votes,
+        "band_points": band_points,
+        "ring_match": match,
+        "ring_nearer": nearer,
+        "ring_farther": farther,
+    }
+
+
+def rim_found(result, min_match=30, max_farther_ratio=0.2):
+    """Per-frame rule: enough ring pixels match and few of them see past the cup."""
+    match, farther = result["ring_match"], result["ring_farther"]
+    return match >= min_match and farther / max(match + farther, 1) <= max_farther_ratio

@@ -94,6 +94,13 @@ def nodes(context):
         ),
         Node(
             package="demo_1f",
+            executable="wrist_cup_check.py",
+            name="wrist_cup_check",
+            output="screen",
+            parameters=[{"use_sim_time": parameters["use_sim_time"]}],
+        ),
+        Node(
+            package="demo_1f",
             executable="wrist_basket_init.py",
             name="wrist_basket_init",
             output="screen",
