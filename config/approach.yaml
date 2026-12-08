@@ -32,7 +32,7 @@ handover_demo:
       observation_timeout: 4.0 # Wait for the background tracker only when no usable saved cup exists.
       # Wrist refinement action, separate from coarse approach.
       refine_observe: false # false: open at the approach pose; the saved wrist rim is accurate enough.
-      cup_check: log # Wrist rim check before that release: "off", log (judge, release as before), "on" (judge and act). Quote "on"/"off": bare YAML reads them as bool.
+      cup_check: "on" # Wrist rim check before that release: "off", log (judge, release as before), "on" (judge and act). Quote "on"/"off": bare YAML reads them as bool.
       cup_check_baseline_xy: [0.001, -0.005] # Found minus saved rim center of an unmoved cup (2026-12-07 log-mode runs, 6 rounds).
       cup_check_release_max: 0.010 # Offset after the baseline up to this: release in place.
       cup_check_correct_max: 0.030 # Up to this: horizontal correction, then release; beyond: CUP_MOVED stop.

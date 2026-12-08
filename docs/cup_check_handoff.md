@@ -21,8 +21,8 @@
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | 1 | 인식 노드 `wrist_cup_check` (발행만) | 커밋 `9ef7c9e`, 로봇 확인 완료, **push 전** |
-| 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 규칙 수정(가림·기준값·재확인), 로봇 log 재확인 대기 |
-| 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 12-08 로봇 시험 후 수정(`left_home_via` 경유, 복구 접근 OMPL 금지), 빌드 전 |
+| 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 규칙 수정(가림·기준값·재확인), 로봇 확인 완료(12-07 log 9라운드 잘못된 STOP 0, 12-08 `on` 15 mm 보정) |
+| 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 로봇 확인 완료(12-08 `on`, 88~136 mm 이동 3회 모두 복구 1회 후 놓기) |
 
 ## 1단계 구성 (`9ef7c9e`)
 
@@ -89,6 +89,16 @@
 - 2차 복구: 2.5 mm로 판정 후 놓기. 15 mm 옮긴 시험: 22.4 mm 보정 후 놓기.
 - 수정: 새 컵 확인 후 왼팔을 `left_home_via`로 먼저 보낸다(정상 `left_return`이 컵 위에서 지나는 점이라 경유점 → 컵 위 PTP가 그 길을 되짚는다). 복구 접근은 OMPL 대체 금지(`RECOVERY_APPROACH_FAILED`).
 
+수정 후 로봇 결과(2026-12-08, `on`, 핸드오버 중 컵 이동 3회):
+
+| 이동 | 첫 판정 | 복구 | 경유 → 컵 위 | 최종 |
+|---|---|---|---|---|
+| 97 mm | ABSENT 9/9 → STOP, 재확인 STOP | 1/2 | 고정 PTP 1.74 s | RELEASE 0.5 mm |
+| 136 mm | ABSENT 9/9 → STOP, 재확인 STOP | 1/2 | 고정 PTP 1.50 s | RELEASE 2.6 mm |
+| 88 mm | ABSENT 10/10 → STOP, 재확인 STOP | 1/2 | 고정 PTP 1.50 s | RELEASE 2.2 mm |
+
+STOP부터 놓기까지 약 10 s. 컵 충돌 없음. 아직 시험하지 않은 경우: 컵을 치움(`CUP_NOT_FOUND`), 2회 복구 후 운영자 대기, `RECOVERY_APPROACH_FAILED`.
+
 값(`approach.yaml`, TaskManager가 읽음):
 
 - `cup_moved_recoveries: 2` (0~5, 0 = 기존 운영자 대기)
@@ -96,8 +106,8 @@
 
 확인하지 못한 위험:
 
-- 복구 `APPROACH_CUP`은 `left_home_via`에서 시작한다. 초기 자세 → 경유점 관절 이동과 경유점 → 컵 위 고정 PTP는 아직 로봇에서 시험하지 않았다.
-- 초기 자세에서 쥔 셀이 손목 카메라에 보일 수 있다(`wrist_cup_init` depth_min 0.15 m). 셀을 컵으로 잘못 볼 수 있다.
+- 경유점 → 컵 위 고정 PTP는 12-08에 3회(88~136 mm 이동) 성공. 컵이 더 멀리 가면 PTP 실패(`RECOVERY_APPROACH_FAILED`) 가능.
+- 초기 자세에서 쥔 셀이 손목 카메라에 보일 수 있다(`wrist_cup_init` depth_min 0.15 m). 12-08 3회는 새 컵을 1~3 s 안에 맞게 찾았다.
 - `left_home_via`는 빈손 기준으로 맞춘 값이고, 쥔 셀은 계획에 모델링되지 않는다.
 - 첫 시험은 `on` 모드에서 컵을 일부러 옮기고, 운영자가 바로 멈출 수 있게 준비한다.
 
