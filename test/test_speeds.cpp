@@ -33,6 +33,7 @@ const std::map<std::string, MotionScale> sequence_baseline = {
     {"cup_back_right_return.giver_home", {0.35, 0.35}},
     {"left_return.left_home_via", {0.35, 0.35}},
     {"left_return.left_home", {0.35, 0.35}},
+    {"left_recover_via.left_home_via", {0.35, 0.35}}, // Cup recovery (2026-12-08).
     {"place_left_return.left_lift_via", {0.35, 0.35}},
     {"place_left_return.left_home", {0.35, 0.35}},
     {"cup_left_to_right.cup_ready", {0.56, 0.56}},
@@ -95,6 +96,7 @@ void check_demo_scales(double multiplier) {
     }
   }
   EXPECT_EQ(steps, sequence_baseline.size());
+  EXPECT_TRUE(left_joint_sequence_error(config, "left_recover_via").empty()); // Startup check.
   // These two configured steps remain dormant until added to the sequence order.
   expect_scale(speeds.resolve("sequences.right_to_left.giver_home_via"), {.35, .35}, multiplier);
   expect_scale(speeds.resolve("sequences.right_to_left.giver_home"), {.35, .35}, multiplier);

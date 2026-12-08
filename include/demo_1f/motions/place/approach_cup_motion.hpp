@@ -43,6 +43,7 @@ private:
   std::map<std::string, double> start_joints_; // Arm joints when the fixed step was sent.
   geometry_msgs::msg::Pose range_target_;      // OMPL position-only goal (fallback).
   std::string method_, fixed_failure_;         // Success log; first failure for the fallback.
-  std::optional<TimePoint> cup_after_;         // Cup recovery: ignore the cup saved before this.
+  std::optional<TimePoint> cup_after_;         // Cup recovery: ignore the cup saved before this;
+                                               // set: no OMPL fallback after a fixed PTP failure.
 };
 } // namespace demo_1f

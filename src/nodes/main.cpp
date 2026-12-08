@@ -11,6 +11,7 @@
 #include "demo_1f/runtime/execution/head_commander.hpp"
 #include "demo_1f/runtime/execution/trajectory_executor.hpp"
 #include "demo_1f/runtime/execution/trajectory_smoother.hpp"
+#include "demo_1f/tasks/demo_recovery.hpp"
 #include "demo_1f/tasks/task_manager.hpp"
 #include <algorithm>
 #include <csignal>
@@ -110,6 +111,14 @@ int main(int argc, char ** argv) {
             {"/handover_cup_back", cup_handover_back_motion},
             {"/place_cup", place_motion}}, &initial_motion, &head_commander,
         approach_config.other_arm_return_sequence.empty() ? nullptr : &side_return);
+    // TaskManager declared approach.cup_moved_recoveries; recovery needs the side port.
+    if (node->get_parameter("approach.cup_moved_recoveries").as_int() > 0 &&
+        !approach_config.other_arm_return_sequence.empty()) {
+      if (const auto error = demo_1f::left_joint_sequence_error(config, demo_1f::kCupRecoverVia);
+          !error.empty()) {
+        throw std::invalid_argument("approach.cup_moved_recoveries > 0: " + error);
+      }
+    }
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(node);
     RCLCPP_INFO(

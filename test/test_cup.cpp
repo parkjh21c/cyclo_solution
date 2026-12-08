@@ -8,6 +8,7 @@
 #include "demo_1f/motions/pour/pour_geometry.hpp"
 #include "demo_1f/runtime/execution/trajectory_smoother.hpp"
 #include "demo_1f/runtime/geometry/tcp_roll.hpp"
+#include "demo_1f/tasks/demo_recovery.hpp"
 #include "demo_1f/tasks/task_manager.hpp"
 #include <algorithm>
 #include <functional>
@@ -1882,6 +1883,26 @@ TEST_F(ApproachFixture, FixedPoseFailureBeforeMotionFallsBackToOmplOnce) {
   EXPECT_EQ(executor.steps.size(), 2u);
 }
 
+TEST_F(ApproachFixture, RecoveryApproachFixedPoseFailureNeverFallsBackToOmpl) {
+  config.fixed_pose = true;
+  ASSERT_TRUE(start("left"));
+  motion->require_cup_after(Clock::now()); // As TaskManager after a cup recovery.
+  advance("MOVE_TO_OBSERVE");
+  ASSERT_EQ(executor.steps.size(), 1u);
+  EXPECT_FALSE(executor.steps[0].position_only);
+  executor.current = {ExecutionState::Failed, "PLANNING_FAILED", "MoveIt error -2"};
+  feedback();
+  motion->tick();
+  EXPECT_FALSE(motion->running());
+  EXPECT_EQ(motion->result().code, "RECOVERY_APPROACH_FAILED");
+  EXPECT_NE(motion->result().detail.find("left_home_via"), std::string::npos)
+      << motion->result().detail;
+  EXPECT_NE(motion->result().detail.find("MoveIt error -2"), std::string::npos);
+  EXPECT_EQ(executor.steps.size(), 1u); // No OMPL range goal planned.
+  EXPECT_FALSE(motion->blocks_other_motion());
+  EXPECT_FALSE(demo_can_retry("APPROACH_CUP", "RECOVERY_APPROACH_FAILED"));
+}
+
 TEST_F(ApproachFixture, FixedPoseFallbackCanReachTheObservationPose) {
   config.fixed_pose = true;
   ASSERT_TRUE(start("left"));
@@ -1950,6 +1971,44 @@ TEST_F(ApproachFixture, FixedPoseLeavesThePairedPathUnchanged) {
   EXPECT_EQ(executor.paired_calls, 1);
   ASSERT_EQ(executor.steps.size(), 2u);
   EXPECT_TRUE(executor.steps[1].position_only);
+}
+
+TEST(ApproachGeometry, CupRecoveryViaNeedsValidLeftArmJointSteps) {
+  Config robot;
+  for (const std::string side : {"left", "right"}) {
+    ArmConfig arm;
+    arm.name = side;
+    arm.joints = {side + "_joint"};
+    robot.arms[side] = arm;
+  }
+  EXPECT_FALSE(left_joint_sequence_error(robot, kCupRecoverVia).empty()); // Missing.
+  Step via;
+  via.name = "left_home_via";
+  via.type = "joint";
+  via.arm = "left";
+  via.target = {.5};
+  auto & sequence = robot.motion_sequences[kCupRecoverVia];
+  sequence.steps = {via};
+  EXPECT_TRUE(left_joint_sequence_error(robot, kCupRecoverVia).empty());
+  sequence.validation_error = "not configured";
+  EXPECT_FALSE(left_joint_sequence_error(robot, kCupRecoverVia).empty());
+  sequence.validation_error.clear();
+  via.target = {.5, .1}; // Wrong joint count.
+  sequence.steps = {via};
+  EXPECT_FALSE(left_joint_sequence_error(robot, kCupRecoverVia).empty());
+  via.target = {.5};
+  via.arm = "right";
+  sequence.steps = {via};
+  EXPECT_FALSE(left_joint_sequence_error(robot, kCupRecoverVia).empty());
+  via.arm = "left";
+  Step open;
+  open.name = "open";
+  open.type = "gripper";
+  open.arm = "left";
+  open.target = {0.0};
+  open.timeout = 5;
+  sequence.steps = {via, open}; // A gripper step would release the held cell.
+  EXPECT_FALSE(left_joint_sequence_error(robot, kCupRecoverVia).empty());
 }
 
 TEST_F(ApproachFixture, OutsideRollBandApproachesDirectlyWithoutAlignment) {

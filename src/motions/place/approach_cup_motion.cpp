@@ -201,8 +201,17 @@ void ApproachCupMotion::tick() {
     }
     if (fixed_ && outcome.state == ExecutionState::Failed && outcome.code != "STOP_UNCONFIRMED" &&
         result_.state != "CANCELLING" && arm_unmoved()) {
-      // Fixed PTP blocked before motion: one OMPL attempt inside the configured ranges.
       fixed_ = false;
+      if (cup_after_) {
+        // Cup recovery: the held cell is not in the scene; an OMPL detour pushed the cup (12-08).
+        RCLCPP_WARN(logger(), "MOVE_TO_OBSERVE: recovery fixed PTP failed before motion (%s: %s); "
+            "no OMPL fallback", outcome.code.c_str(), outcome.detail.c_str());
+        fail("RECOVERY_APPROACH_FAILED", "Cup recovery approach: fixed PTP from left_home_via "
+            "failed before motion (" + outcome.code + ": " + outcome.detail + "); no OMPL "
+            "fallback; nothing moved; the left hand still holds the cell at left_home_via");
+        return;
+      }
+      // Fixed PTP blocked before motion: one OMPL attempt inside the configured ranges.
       method_ = "OMPL fallback";
       fixed_failure_ = "; fixed PTP failed first: " + outcome.code + ": " + outcome.detail;
       RCLCPP_INFO(logger(), "MOVE_TO_OBSERVE: fixed PTP failed before motion (%s: %s); "

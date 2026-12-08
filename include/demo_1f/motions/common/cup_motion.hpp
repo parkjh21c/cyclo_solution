@@ -44,6 +44,7 @@ public:
   // A new /run_demo (not a resume): forget what earlier runs left.
   virtual void begin_demo_run() {}
   // After start(): use only a cup whose newest image is after this time (nullopt: any).
+  // Set only by a cup recovery approach; the approach then never falls back to OMPL.
   virtual void require_cup_after(std::optional<TimePoint>) {}
   bool running() const;
   const std::string & current_phase() const { return phase_; }

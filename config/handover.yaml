@@ -388,6 +388,16 @@ handover_demo:
           - 0.0
           - 0.35
           - 0.0
+      # Cup recovery (CUP_MOVED): left arm from the initial pose to left_return's via before
+      # APPROACH_CUP, holding the cell; via -> above-cup PTP retraces left_return (2026-12-08).
+      left_recover_via:
+        steps: [left_home_via]
+        left_home_via:
+          type: joint
+          arm: left
+          tolerance: 0.01  # last step: settle at the via before the approach PTP plans
+          timeout: 45.0
+          target: [0.96, 0.49, -0.04, -2.7, 0.37, 0.45, -0.13]  # = left_return/left_home_via
       # Loop demo: left arm back to the initial pose after PLACE_CUP (menu 0), beside the next pick.
       # Via = TCP 50 mm above the menu 0 retreat pose (compare_return_paths --sequence left_return
       # --from-current lift_50, 2026-11-30): 3.16 s, 58 mm from the cup; left_return's via: 4.61 s, 26 mm.

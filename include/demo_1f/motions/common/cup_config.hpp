@@ -51,4 +51,6 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
 struct Config;
 // Empty when both independent right returns (APPROACH_CUP, PLACE_CUP) are valid right-arm joint sequences.
 std::string independent_return_error(const Config & robot, const ApproachConfig & config);
+// Empty when the named sequence is valid with left-arm joint steps only (cup recovery via).
+std::string left_joint_sequence_error(const Config & robot, const std::string & name);
 } // namespace demo_1f

@@ -165,6 +165,7 @@ void TaskManager::setup_demo_server() {
         demo_stage_active_ = false;
         demo_cup_recoveries_ = 0; // Start and resume both get the full recovery count.
         cup_recovery_.reset();
+        cup_via_done_ = false; // A resumed recovery approach moves to left_home_via again.
         forget_empty_grasps(); // A resume may pick the skipped cells again.
         // Run boundary for tools/demo_run_logger.py.
         RCLCPP_INFO(node_.get_logger(), "Demo command %s accepted",
@@ -707,9 +708,14 @@ void TaskManager::fail_demo_stage(const std::string & code,
   finish_demo(false, code, detail, retryable);
 }
 
+std::string TaskManager::cup_recovery_count(int number) const {
+  return number > 0 ? std::to_string(number) + "/" + std::to_string(demo_cup_recovery_limit_) :
+                      std::string("resume");
+}
+
 void TaskManager::start_cup_recovery(const std::string & detail) {
   const int number = ++demo_cup_recoveries_;
-  const auto count = std::to_string(number) + "/" + std::to_string(demo_cup_recovery_limit_);
+  const auto count = cup_recovery_count(number);
   RCLCPP_WARN(node_.get_logger(), "Cup recovery %s: %s; left arm to the initial pose holding the cell",
       count.c_str(), detail.c_str());
   if (pick_in_flight() && (!pick_ || !pick_->owned)) cancel_pick(); // As the REFINE_CUP retry.
@@ -734,10 +740,53 @@ void TaskManager::start_cup_recovery(const std::string & detail) {
   }
 }
 
+void TaskManager::start_cup_via() {
+  // From the initial pose a direct PTP may fail and its OMPL fallback hit the cup (2026-12-08):
+  // left_home_via -> above the cup retraces the normal left_return path.
+  const int number = demo_cup_recoveries_; // 0 after a resume
+  const auto count = cup_recovery_count(number);
+  RCLCPP_INFO(node_.get_logger(), "Cup recovery %s: left arm to left_home_via before the approach",
+      count.c_str());
+  cup_recovery_ = CupRecovery{number, std::nullopt, std::nullopt, left_return_seconds_, true};
+  demo_detail_ = "CUP_RECOVERY " + count + ": left arm to left_home_via holding the cell";
+  context_.set_phase("CUP_RECOVERY", demo_completed_stage_);
+  // Joint steps only: the gripper stays closed on the cell.
+  left_return_sequence_ = kCupRecoverVia;
+  left_return_deferred_ = side_active(); // A running return keeps the slot first.
+  if (!left_return_deferred_ && !start_left_return(left_return_sequence_)) {
+    finish_demo(false, "SIDE_BEFORE_MOTION", "Cup recovery " + count +
+        ": left arm move to left_home_via not started; the left hand still holds the cell at "
+        "the initial pose", true);
+  }
+}
+
 void TaskManager::tick_cup_recovery() {
   auto & recovery = *cup_recovery_;
-  const auto count =
-      std::to_string(recovery.number) + "/" + std::to_string(demo_cup_recovery_limit_);
+  const auto count = cup_recovery_count(recovery.number);
+  if (recovery.via) {
+    if (left_return_deferred_) {
+      demo_detail_ = "CUP_RECOVERY " + count + ": waiting for the other arm return first";
+      return;
+    }
+    if (side_active()) return;
+    const auto side = side_->result();
+    if (!side_left_return_ || active_side_sequence_ != kCupRecoverVia ||
+        side.state != ExecutionState::Succeeded) {
+      // After-motion failures already ended the demo through side_failure_.
+      finish_demo(false, "SIDE_BEFORE_MOTION", "Cup recovery " + count +
+          ": left arm move to left_home_via did not run (" + side.code + ": " + side.detail +
+          "); the left hand still holds the cell at the initial pose", true);
+      return;
+    }
+    left_return_seconds_ = recovery.previous_left_seconds; // Inside APPROACH_CUP's time.
+    cup_via_done_ = true;
+    cup_recovery_.reset();
+    RCLCPP_INFO(node_.get_logger(), "Cup recovery %s: left arm at left_home_via; starting "
+        "APPROACH_CUP", count.c_str());
+    context_.set_phase(demo_stage_, demo_completed_stage_);
+    demo_detail_ = "Starting " + demo_stage_;
+    return;
+  }
   if (!recovery.arrived) {
     if (left_return_deferred_) {
       demo_detail_ = "CUP_RECOVERY " + count + ": waiting for the right arm return first";
@@ -772,6 +821,7 @@ void TaskManager::tick_cup_recovery() {
   const auto previous = recovery.previous;
   demo_round_stage_seconds_["REFINE_CUP"] += elapsed(demo_stage_entered_); // Inside the round.
   cup_fresh_after_ = arrived;
+  cup_via_done_ = false; // APPROACH_CUP starts with the via move (start_cup_via).
   cup_recovery_.reset();
   demo_retries_ = 0;
   enter_demo_stage("APPROACH_CUP");
@@ -782,7 +832,8 @@ void TaskManager::tick_cup_recovery() {
         ": no new confirmed cup estimate within " + text +
         " s after the left arm reached the initial pose (still holding the cell): " +
         (reason.empty() ? "only the cup saved before the recovery" : reason) +
-        "; place the cup in view of the left wrist camera and resume (APPROACH_CUP)", true);
+        "; place the cup in view of the left wrist camera and resume (left arm to "
+        "left_home_via, then APPROACH_CUP)", true);
     return;
   }
   const auto & p = cup->observation.body_position;
@@ -949,6 +1000,8 @@ void TaskManager::tick_demo() {
             false);
         return;
       }
+    } else if (demo_stage_ == "APPROACH_CUP" && cup_fresh_after_ && !cup_via_done_ && side_) {
+      start_cup_via(); // Recovery approach (or its resume): left_home_via first.
     } else if (head_settling()) {
       // The initial sequence moves the head itself; it starts once a turning head has stopped.
     } else {

@@ -115,6 +115,7 @@ public:
   bool cancel_stalls = false; // Cancel leaves the stop unconfirmed until the test ends it.
   // Left return (start_sequence): unsupported unless enabled, as the port default.
   bool left_supported = false, stall_left = false, refuse_left = false;
+  std::string refuse_only; // This left sequence alone is refused before motion.
   int left_starts = 0;
   std::string active = "right";
   std::vector<std::string> order; // Sequence of every start, in order.
@@ -124,7 +125,8 @@ public:
   std::string sequence_arm(const std::string & sequence) const override {
     if (sequence.empty() || sequence == "cup_right_return" ||
         sequence == "handover_right_return" || sequence == "cup_back_right_return") return "right";
-    return sequence == "left_return" || sequence == "place_left_return" ? "left" : std::string();
+    return sequence == "left_return" || sequence == "place_left_return" ||
+        sequence == kCupRecoverVia ? "left" : std::string();
   }
   bool start_sequence(const std::string & sequence, std::string & reason) override {
     if (sequence_arm(sequence) == "right") return start_right(sequence, reason);
@@ -132,7 +134,7 @@ public:
     ++left_starts;
     active = "left";
     order.push_back(sequence);
-    if (refuse_left) {
+    if (refuse_left || sequence == refuse_only) {
       reason = "test left refusal";
       state = {ExecutionState::Failed, "SIDE_NOT_READY", reason};
       state.retryable_before_motion = true;
@@ -945,14 +947,25 @@ TEST_F(DemoCupRecoveryTest, RecoveryApproachesAgainOnlyWithANewCupEstimate) {
   geometry_msgs::msg::Point moved;
   moved.x = .45;
   moved.y = .12;
+  side.stall_left = true; // Holds the via move until released.
   cup_at = moved;
+  for (int i = 0; i < 1000 && side.order.size() < 3; ++i) pump();
+  ASSERT_EQ(side.order.size(), 3u);
+  EXPECT_EQ(side.order[2], kCupRecoverVia); // After the new cup, before the approach.
+  for (int i = 0; i < 50; ++i) pump();
+  EXPECT_EQ(approach->runs, 1); // APPROACH_CUP waits for left_home_via.
+  EXPECT_EQ(context->snapshot().phase, "CUP_RECOVERY");
+  side.stall_left = false;
+  for (int i = 0; i < 1000 && approach->runs < 2; ++i) pump();
+  ASSERT_EQ(approach->runs, 2);
+  EXPECT_LT(TaskManagerTestAccess::left_seconds(*manager), 0); // Not a round's left return.
   wait(result);
   EXPECT_TRUE(result.get().result->success) << result.get().result->message;
   EXPECT_EQ(approach->runs, 2);
   EXPECT_EQ(refine->runs, 2);
   EXPECT_TRUE(approach->cup_after.has_value()); // FIND_CUP ignores the cup saved before.
-  ASSERT_GE(side.order.size(), 3u);
-  EXPECT_EQ(side.order[2], "left_return"); // After the round; no second right return.
+  ASSERT_GE(side.order.size(), 4u);
+  EXPECT_EQ(side.order[3], "left_return"); // After the round; no second right return.
 }
 
 TEST_F(DemoCupRecoveryTimeoutTest, NoNewCupEndsResumableAtApproach) {
@@ -970,14 +983,21 @@ TEST_F(DemoCupRecoveryTimeoutTest, NoNewCupEndsResumableAtApproach) {
   geometry_msgs::msg::Point moved;
   moved.x = .45;
   cup_at = moved;
+  side.stall_left = true;
   auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  for (int i = 0; i < 1000 && side.order.size() < 3; ++i) pump();
+  ASSERT_EQ(side.order.size(), 3u);
+  EXPECT_EQ(side.order[2], kCupRecoverVia); // The resume moves to left_home_via first.
+  for (int i = 0; i < 50; ++i) pump();
+  EXPECT_EQ(approach->runs, 1);
+  side.stall_left = false;
   auto finished = client->async_get_result(resumed); wait(finished);
   EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
   EXPECT_EQ(approach->runs, 2);
   EXPECT_TRUE(approach->cup_after.has_value()); // The resumed approach still needs a new cup.
   EXPECT_EQ(refine->runs, 2);
-  ASSERT_GE(side.order.size(), 3u);
-  EXPECT_EQ(side.order[2], "left_return"); // The resume sent no right return either.
+  ASSERT_GE(side.order.size(), 4u);
+  EXPECT_EQ(side.order[3], "left_return"); // The resume sent no right return either.
 }
 
 TEST_F(DemoCupRecoveryTest, MovedAgainAfterTheLimitWaitsForTheOperator) {
@@ -992,7 +1012,7 @@ TEST_F(DemoCupRecoveryTest, MovedAgainAfterTheLimitWaitsForTheOperator) {
   EXPECT_EQ(result.get().result->error_code, "CUP_MOVED");
   EXPECT_NE(result.get().result->message.find("after 2 recoveries"), std::string::npos)
       << result.get().result->message;
-  EXPECT_EQ(side.left_starts, 2);
+  EXPECT_EQ(side.left_starts, 4); // Each recovery: left_return, then left_recover_via.
   EXPECT_EQ(approach->runs, 3);
   EXPECT_EQ(refine->runs, 3);
   EXPECT_EQ(static_cast<int>(std::count(side.order.begin(), side.order.end(), "right_return")), 1);
@@ -1015,6 +1035,30 @@ TEST_F(DemoCupRecoveryTest, RefusedLeftReturnEndsResumableAtRefine) {
   auto finished = client->async_get_result(resumed); wait(finished);
   EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
   EXPECT_EQ(refine->runs, 2); // Nothing moved: REFINE_CUP checks the cup again.
+}
+
+TEST_F(DemoCupRecoveryTest, RefusedViaEndsResumableAtApproachAndTheResumeMovesFirst) {
+  side.refuse_only = kCupRecoverVia;
+  geometry_msgs::msg::Point cup;
+  cup.x = .45;
+  cup_at = cup; // A new estimate right after the left arm is home.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "SIDE_BEFORE_MOTION");
+  EXPECT_NE(result.get().result->message.find("left_home_via"), std::string::npos)
+      << result.get().result->message;
+  EXPECT_EQ(approach->runs, 1); // The recovery approach never started.
+  EXPECT_EQ(side.order,
+      (std::vector<std::string>{"right_return", "left_return", kCupRecoverVia}));
+  side.refuse_only.clear();
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
+  EXPECT_EQ(approach->runs, 2);
+  ASSERT_GE(side.order.size(), 4u);
+  EXPECT_EQ(side.order[3], kCupRecoverVia); // Via again before the resumed approach.
 }
 
 TEST_F(DemoCupRecoveryTest, CancelDuringTheLeftReturnStopsIt) {

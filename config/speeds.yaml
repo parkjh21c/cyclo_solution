@@ -38,6 +38,8 @@ handover_demo:
         left_return:
           left_home_via: {velocity: 0.35, acceleration: 0.35} # 5/d/l left_home_via.
           left_home: {velocity: 0.35, acceleration: 0.35} # 5/d/l left_home.
+        left_recover_via:
+          left_home_via: {velocity: 0.35, acceleration: 0.35} # d/l cup recovery: via before APPROACH_CUP.
         cup_left_to_right:
           cup_ready: {velocity: 0.56, acceleration: 0.56} # 7/d/l cup_ready. 2026-11-24: speed 0.3 -> 0.4 as right ready moved from 200 mm to 80 mm behind insert.
         cup_left_to_right_continuous:

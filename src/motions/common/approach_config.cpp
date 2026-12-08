@@ -231,6 +231,18 @@ std::string independent_return_error(const Config & robot, const ApproachConfig 
   return {};
 }
 
+std::string left_joint_sequence_error(const Config & robot, const std::string & name) {
+  const auto found = robot.motion_sequences.find(name);
+  if (found == robot.motion_sequences.end() || !found->second.validation_error.empty() ||
+      !validate_motion_sequence(found->second, robot).empty() || found->second.steps.empty() ||
+      std::any_of(found->second.steps.begin(), found->second.steps.end(), [](const Step & step) {
+        return step.type != "joint" || step.arm != "left";
+      })) {
+    return "Sequence " + name + " needs valid left-arm joint steps";
+  }
+  return {};
+}
+
 std::optional<geometry_msgs::msg::Pose> approach_tcp_target(const geometry_msgs::msg::Pose & body,
     const ApproachConfig & config,
     const std::string & arm,

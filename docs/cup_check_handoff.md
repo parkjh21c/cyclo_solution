@@ -22,7 +22,7 @@
 |---|---|---|
 | 1 | 인식 노드 `wrist_cup_check` (발행만) | 커밋 `9ef7c9e`, 로봇 확인 완료, **push 전** |
 | 2 | `RefineCupMotion`에 `CHECK_CUP_RIM`: 그대로 / 보정 후 놓기 / 못 찾으면 `CUP_MOVED`로 멈춤(재개 가능) | 규칙 수정(가림·기준값·재확인), 로봇 log 재확인 대기 |
-| 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 구현 완료, 빌드 전, 로봇 미확인 |
+| 3 | 자동 복구: 셀 쥔 채 초기 자세 → 재측정 → 재접근, 재시도 제한, 운영자 대기 | 12-08 로봇 시험 후 수정(`left_home_via` 경유, 복구 접근 OMPL 금지), 빌드 전 |
 
 ## 1단계 구성 (`9ef7c9e`)
 
@@ -74,10 +74,20 @@
 3. 도착 시각 T 이후에 찍히고 받은 새 확정 추정(`wrist_left_init` 3프레임)을 기다린다. 저장된 옛 컵은 쓰지 않는다.
    - 시간 안에 오면 INFO `Cup recovery k/N: new cup at (x, y) mm, moved d mm from the previous saved cup` 후 `APPROACH_CUP`부터 다시. 오른팔 복귀는 다시 하지 않는다.
    - `APPROACH_CUP`의 `FIND_CUP`도 T 이후 영상만 쓴다(재개해도 같다).
-   - 시간 초과: `CUP_NOT_FOUND`, 재개 가능(재개하면 `APPROACH_CUP`).
+   - 시간 초과: `CUP_NOT_FOUND`, 재개 가능(재개하면 아래 경유 이동 후 `APPROACH_CUP`).
    - 왼팔 복귀가 움직인 뒤 실패: 다른 side 실패처럼 끝(재개 불가). 시작 전 실패: `SIDE_BEFORE_MOTION`, 재개 가능(`REFINE_CUP`부터).
+   - `APPROACH_CUP` 시작 전: 왼팔을 `left_recover_via`(`left_home_via` 관절 단계 하나, 그리퍼 없음)로 먼저 보낸다. INFO `Cup recovery k/N: left arm to left_home_via before the approach` → `... left arm at left_home_via; starting APPROACH_CUP`. 재개 때는 `k/N` 대신 `resume`. 시작 전 실패: `SIDE_BEFORE_MOTION`, 재개 가능(재개하면 경유 이동부터). 움직인 뒤 실패: 재개 불가.
+   - 복구 접근의 `MOVE_TO_OBSERVE`는 OMPL로 넘어가지 않는다. 고정 PTP가 움직이기 전 실패하면 `RECOVERY_APPROACH_FAILED`(재시도·재개 불가: 같은 자세에서 같은 PTP가 다시 실패하므로). 왼손은 `left_home_via`에서 셀을 쥔 채다. 일반 접근의 OMPL 대체는 그대로.
 4. N회 복구 뒤 또 `CUP_MOVED`: 기존 운영자 대기(재개 가능), 메시지에 `after N recoveries`.
-5. 횟수는 라운드 완료와 시작/재개에서 0으로. 복구 시간은 라운드 안에 들어간다(`REFINE_CUP`, `APPROACH_CUP` 시간에 합산). 피드백 phase는 `CUP_RECOVERY`. 취소하면 side 복귀도 멈추고 `CANCELLED`.
+5. 횟수는 라운드 완료와 시작/재개에서 0으로. 복구 시간은 라운드 안에 들어간다(`REFINE_CUP`, `APPROACH_CUP` 시간에 합산, 경유 이동은 `APPROACH_CUP`). 라운드 요약의 왼팔 복귀 시간은 복구 이동으로 바뀌지 않는다. 피드백 phase는 `CUP_RECOVERY`. 취소하면 side 복귀도 멈추고 `CANCELLED`.
+
+시작 검사: `cup_moved_recoveries > 0`이면 `left_recover_via`가 왼팔 관절 단계만 가진 유효한 시퀀스여야 한다(`handover.yaml`, 속도는 `speeds.yaml`).
+
+### 2026-12-08 로봇 결과와 수정
+
+- 초기 자세에서 시작한 `MOVE_TO_OBSERVE` 고정 PTP가 움직이기 전 실패(MoveIt −2) → OMPL 대체가 4.4 s 큰 경로로 움직이며 컵을 쳐 약 48 mm 밀었다(쥔 셀은 planning scene에 없음). 일반 라운드는 핸드오버 직후 자세에서 PTP 약 1 s로 성공한다.
+- 2차 복구: 2.5 mm로 판정 후 놓기. 15 mm 옮긴 시험: 22.4 mm 보정 후 놓기.
+- 수정: 새 컵 확인 후 왼팔을 `left_home_via`로 먼저 보낸다(정상 `left_return`이 컵 위에서 지나는 점이라 경유점 → 컵 위 PTP가 그 길을 되짚는다). 복구 접근은 OMPL 대체 금지(`RECOVERY_APPROACH_FAILED`).
 
 값(`approach.yaml`, TaskManager가 읽음):
 
@@ -86,7 +96,7 @@
 
 확인하지 못한 위험:
 
-- `APPROACH_CUP`이 핸드오버 직후 자세가 아니라 초기 자세에서 시작한다. 이 출발점의 경로·고정 PTP는 시험한 적 없다.
+- 복구 `APPROACH_CUP`은 `left_home_via`에서 시작한다. 초기 자세 → 경유점 관절 이동과 경유점 → 컵 위 고정 PTP는 아직 로봇에서 시험하지 않았다.
 - 초기 자세에서 쥔 셀이 손목 카메라에 보일 수 있다(`wrist_cup_init` depth_min 0.15 m). 셀을 컵으로 잘못 볼 수 있다.
 - `left_home_via`는 빈손 기준으로 맞춘 값이고, 쥔 셀은 계획에 모델링되지 않는다.
 - 첫 시험은 `on` 모드에서 컵을 일부러 옮기고, 운영자가 바로 멈출 수 있게 준비한다.

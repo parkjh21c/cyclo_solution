@@ -8,6 +8,7 @@ inline bool demo_can_retry(const std::string & stage, const std::string & code) 
   if (stage == "INITIALIZE_ROBOT") return code == "SCENE_UNAVAILABLE";
   if (stage == "APPROACH_CUP") {
     // SIDE_BEFORE_MOTION: the other arm's return failed before sending anything.
+    // RECOVERY_APPROACH_FAILED is never retried: the same PTP would fail again.
     return code == "CUP_NOT_FOUND" || code == "CUP_CHANGED" || code == "SCENE_UNAVAILABLE" ||
            code == "SIDE_BEFORE_MOTION";
   }
@@ -25,6 +26,10 @@ inline bool demo_operator_only(const std::string & stage, const std::string & co
   return (stage == "PICK_CUP" && code == "CUP_GRASP_EMPTY") ||
          (stage == "REFINE_CUP" && code == "CUP_MOVED");
 }
+
+// Recovery approach: left arm (still holding the cell) to left_return's via first.
+// Left-arm joint steps only; checked at startup when approach.cup_moved_recoveries > 0.
+constexpr const char * kCupRecoverVia = "left_recover_via";
 
 // CUP_MOVED with recoveries left: left arm home holding the cell, new cup, APPROACH_CUP again.
 inline bool demo_cup_recovery(

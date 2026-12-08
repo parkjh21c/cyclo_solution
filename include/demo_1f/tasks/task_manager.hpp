@@ -204,14 +204,19 @@ private:
     std::optional<geometry_msgs::msg::Point> previous; // Saved cup that moved.
     std::optional<TimePoint> arrived;                  // Left arm at the initial pose.
     double previous_left_seconds{-1};                  // Round summary keeps the last left return.
+    bool via{false}; // Left arm to left_home_via before APPROACH_CUP (kCupRecoverVia).
   };
   void start_cup_recovery(const std::string & detail);
+  // APPROACH_CUP with cup_fresh_after_ (recovery or its resume): via move first.
+  void start_cup_via();
   void tick_cup_recovery();
+  std::string cup_recovery_count(int number) const; // "k/N"; 0 (a resume): "resume"
   int demo_cup_recoveries_{0};      // Used in this round.
   int demo_cup_recovery_limit_{2};  // approach.cup_moved_recoveries; 0: operator wait.
   double demo_cup_recover_timeout_{5.0}; // approach.cup_recover_timeout
   std::optional<CupRecovery> cup_recovery_;
   std::optional<TimePoint> cup_fresh_after_; // APPROACH_CUP uses only cup images after this.
+  bool cup_via_done_{false}; // The left arm reached left_home_via for this recovery approach.
 
   // PICK_DYNAMIXEL requested at REFINE_CUP start; held before motion until released.
   bool demo_prepare_pick_{false};
