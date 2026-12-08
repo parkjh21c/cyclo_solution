@@ -467,7 +467,7 @@ Config load_config(rclcpp::Node & node, const SpeedConfig & speeds) {
            "cup_right_to_left", "cup_right_to_left_grasp",
            "cup_right_to_left_release", "right_return", "cup_right_return", "left_return",
            "place_left_return", "handover_right_return", "handover_left_retreat",
-           "cup_back_right_return"}) {
+           "cup_back_right_return", "left_recover_via"}) {
     MotionSequence sequence;
     sequence.direction = direction;
     const bool from_left = direction.find("left_to_right") != std::string::npos;

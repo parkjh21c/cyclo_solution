@@ -84,14 +84,14 @@ C++ 코드(`src/`, `include/`), `CMakeLists.txt`, 메시지(`msg/`, `action/`)�
 C++가 바뀌었을 때는 **full_demo를 먼저 끄고** 빌드합니다. 실행 중인 라이브러리를 덮어쓰기 때문입니다.
 
 ```bash
-cd /root/ros2_ws && colcon build --packages-select demo_1f && source install/setup.bash
+cd /root/ros2_ws && colcon build --packages-select demo_1f --cmake-args -DBUILD_TESTING=ON && source install/setup.bash
 ls -l --time-style=+%F_%T build/demo_1f/libdemo_motions.so install/demo_1f/lib/libdemo_motions.so
 colcon test --packages-select demo_1f --ctest-args -R "<테스트 이름 일부>"
 colcon test-result --verbose | tail -30
 ```
 
 - C++를 바꿨다면 `ls` 결과의 시각이 **방금 시각**이어야 합니다. 옛 시각이면 새 코드가 빌드되지 않은 것입니다(5장 참고).
-- 테스트가 빌드되지 않은 상태면 `colcon test`가 1초 안에 끝나고, `test-result`는 **예전 결과 파일**을 읽어 통과로 보입니다(2026-12-07 사례). `ctest --test-dir build/demo_1f -N | tail -3`의 `Total Tests`가 0이면 한 번 `--cmake-args -DBUILD_TESTING=ON`을 붙여 빌드합니다(설정에 남음). 결과 파일 시각은 `ls -l --time-style=+%F_%T build/demo_1f/test_results/demo_1f/`로 확인합니다.
+- 테스트가 빌드되지 않은 상태면 `colcon test`가 1초 안에 끝나고, `test-result`는 **예전 결과 파일**을 읽어 통과로 보입니다(2026-12-07 사례). `ctest --test-dir build/demo_1f -N | tail -3`의 `Total Tests`가 0이면 `--cmake-args -DBUILD_TESTING=ON`을 붙여 빌드합니다. 이 컨테이너에서는 설정에 남지 않고 다음 빌드에서 다시 OFF가 되므로(2026-12-08 확인), 테스트할 빌드에는 **매번** 붙입니다. 결과 파일 시각은 `ls -l --time-style=+%F_%T build/demo_1f/test_results/demo_1f/`로 확인합니다.
 - 바뀐 코드가 다른 라이브러리(`libdemo_runtime.so`, `libdemo_tasks.so`)에 있으면 그 파일의 시각을 봅니다.
 
 ### 2-6. 컨테이너 안: 다시 실행하고 확인
