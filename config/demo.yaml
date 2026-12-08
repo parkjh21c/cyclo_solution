@@ -56,8 +56,8 @@ handover_demo:
       sweep_start_angle_deg: 95.0 # Tilt at the start lip target (was 100); angle_deg/fallbacks are end tilts.
       sweep_high_angle_deg: 85.0 # Fast tilt up high, then lower onto the start while tilting to 95
                               # (a joint line straight down hit the basket floor, 2026-11-30).
-      sweep_start_shift: 0.03 # Start lip target 3 cm left of the basket center (+y); was 0.075,
-                              # cells piled on the basket's left side (2026-12-08).
+      sweep_start_shift: 0.0  # Start lip target at the basket center (+y = robot left); was 0.075,
+                              # cells piled on the basket's left side (2026-12-08; 0.03 tried first).
       sweep_end_shift: -0.11  # End lip target (negative = robot right); was -0.12, the lift
                               # start sometimes grazed the basket (2026-12-01).
       sweep_hold: 1.0         # Pause at the sweep end before the lift and return.
