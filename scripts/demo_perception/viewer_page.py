@@ -1,6 +1,26 @@
 """Browser layout; contains no ROS or robot logic."""
 
-HTML = """<!doctype html><html lang="ko"><meta charset="utf-8">
+# /all: initial-pose cup image next to the DYNAMIXEL viewer (dynamixel_port default 8767).
+ALL_HTML = """<!doctype html><html lang="ko"><meta charset="utf-8">
+<title>Demo viewers</title>
+<style>body{background:#151b25;color:#e6edf3;font:16px system-ui;margin:0;display:grid;
+grid-template-columns:1fr 1fr;grid-template-rows:100vh;gap:8px}
+section{display:flex;flex-direction:column;min-width:0;min-height:0}h2{font-size:18px;margin:8px}
+#init_info{margin:0 8px 8px}img{width:100%;min-height:0;object-fit:contain;object-position:top}
+iframe{flex:1;border:0}</style>
+<section><h2>컵 인식 (초기 자세 왼손)</h2><div id="init_info">연결 중…</div>
+<img id="init" alt="초기 자세 컵 위치 대기"></section>
+<section><h2>DYNAMIXEL 인식</h2><iframe id="dxl"></iframe></section>
+<script>
+document.getElementById('dxl').src='http://'+location.hostname+':8767/';
+async function update(){try{
+ const s=(await (await fetch('/status',{cache:'no-store'})).json()).init;
+ document.getElementById('init_info').textContent=s.detail+(s.age!==null && s.age>2?' ⚠ 오래됨':'');
+ if(s.has_image) document.getElementById('init').src='/depth/left_init.jpg?t='+Date.now();
+ }catch(e){document.getElementById('init_info').textContent='뷰어 연결 끊김';}
+ setTimeout(update,500);}update();</script></html>"""
+
+HTML ="""<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cup perception test</title>
 <style>body{background:#151b25;color:#e6edf3;font:18px system-ui;margin:24px}

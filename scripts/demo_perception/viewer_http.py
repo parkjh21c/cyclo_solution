@@ -3,7 +3,7 @@
 import json
 from http.server import BaseHTTPRequestHandler
 
-from .viewer_page import HTML
+from .viewer_page import ALL_HTML, HTML
 
 
 def make_handler(viewer):
@@ -12,6 +12,8 @@ def make_handler(viewer):
             path = self.path.split("?", 1)[0]
             if path == "/":
                 content, mime = HTML.encode(), "text/html; charset=utf-8"
+            elif path == "/all":
+                content, mime = ALL_HTML.encode(), "text/html; charset=utf-8"
             elif path == "/status":
                 content, mime = json.dumps(viewer.state()).encode(), "application/json"
             elif path == "/depth/left_rim.jpg":
