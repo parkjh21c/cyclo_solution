@@ -276,9 +276,24 @@ def fit_rim_candidates(meters, candidates, intrinsics, rotation, translation,
     return None, None, "RIM_UNCERTAIN: " + (detail or "no candidates"), evaluated
 
 
+def far_edge_ratio(meters, mask, limit):
+    """Share of a region's outline pixels at depth >= limit (cut by the far depth limit)."""
+    inner = cv2.erode(mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    edge = mask & ~inner
+    if not edge.any():
+        return 0.0
+    with np.errstate(invalid="ignore"):
+        return float(np.mean(meters[edge] >= limit))
+
+
 def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_height,
-                  workspace, inner_radius=0.045, wall=0.005, band=0.015, max_residual=0.02):
-    """Rim-band circle of one upright cup above a known-height table, in base_link."""
+                  workspace, inner_radius=0.045, wall=0.005, band=0.015, max_residual=0.02,
+                  far=None, far_margin=0.02, max_far_edge=0.2):
+    """Rim-band circle of one upright cup above a known-height table, in base_link.
+
+    far: depth limit used for keep; a region whose outline lies mostly near it is a
+    slice of a farther object (size unreliable) and is dropped, never used as the cup.
+    """
     fx, fy, cx, cy = intrinsics
     rows, cols = np.nonzero(keep)
     z = meters[rows, cols]
@@ -295,6 +310,7 @@ def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_
     count, labels, stats, _ = cv2.connectedComponentsWithStats(clean, 8)
     diameter = 2 * (inner_radius + wall)
     regions = []
+    clipped = 0
     for label in range(1, count):
         if stats[label, cv2.CC_STAT_AREA] < 200:
             continue
@@ -303,11 +319,15 @@ def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_
         span = np.percentile(points[:, :2], 95, axis=0) - np.percentile(points[:, :2], 5, axis=0)
         top = np.percentile(points[:, 2], 98) - table_z
         if 0.5 * diameter <= span.max() <= 1.6 * diameter and top >= 0.8 * cup_height:
+            if far is not None and far_edge_ratio(meters, mask, far - far_margin) >= max_far_edge:
+                clipped += 1
+                continue
             regions.append({"mask": mask, "points": points})
+    note = f" ({clipped} depth-clipped ignored)" if clipped else ""
     if not regions:
-        return None, "NO_CANDIDATE: no cup-height region above the table", regions
+        return None, "NO_CANDIDATE: no cup-height region above the table" + note, regions
     if len(regions) > 1:
-        return None, f"AMBIGUOUS: {len(regions)} cup-height regions", regions
+        return None, f"AMBIGUOUS: {len(regions)} cup-height regions" + note, regions
     points = regions[0]["points"]
     rim = points[points[:, 2] > table_z + cup_height - band]
     if len(rim) < 30:
