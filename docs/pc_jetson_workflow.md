@@ -94,6 +94,18 @@ colcon test-result --verbose | tail -30
 - 테스트가 빌드되지 않은 상태면 `colcon test`가 1초 안에 끝나고, `test-result`는 **예전 결과 파일**을 읽어 통과로 보입니다(2026-12-07 사례). `ctest --test-dir build/demo_1f -N | tail -3`의 `Total Tests`가 0이면 `--cmake-args -DBUILD_TESTING=ON`을 붙여 빌드합니다. 이 컨테이너에서는 설정에 남지 않고 다음 빌드에서 다시 OFF가 되므로(2026-12-08 확인), 테스트할 빌드에는 **매번** 붙입니다. 결과 파일 시각은 `ls -l --time-style=+%F_%T build/demo_1f/test_results/demo_1f/`로 확인합니다.
 - 바뀐 코드가 다른 라이브러리(`libdemo_runtime.so`, `libdemo_tasks.so`)에 있으면 그 파일의 시각을 봅니다.
 
+**셀 집기 패키지(`modules/dynamixel_pick/ffw_*`)** 는 demo_1f와 따로 설치되어 있고, 설치본이 src를 가리키는 링크입니다(2026-12-09 확인: `install/ffw_grasp/.../dynamixel_top_grasp.yaml -> build/ffw_grasp/...`, 파이썬은 `build/ffw_grasp/ffw_grasp/`를 읽음).
+
+- 기존 `.py`·yaml만 고쳤으면 `docker cp` 후 full_demo만 다시 켜면 됩니다. 빌드는 필요 없습니다.
+- 반영 확인은 셀 집기와 같은 파이썬으로 합니다.
+  ```bash
+  /opt/demo-pick-venv/bin/python3 -c "import ffw_grasp.grasp_planner as g; print(g.__file__)"
+  ```
+- 새 파일·entry point 추가처럼 빌드가 필요하면 `--base-paths`를 붙입니다. colcon은 demo_1f 패키지 폴더 안의 패키지를 찾지 않아서, 그냥 `--packages-select ffw_grasp`는 `ignoring unknown package`로 아무것도 하지 않습니다.
+  ```bash
+  cd /root/ros2_ws && colcon build --symlink-install --base-paths src/demo_1f/modules/dynamixel_pick/ffw_grasp --packages-select ffw_grasp
+  ```
+
 ### 2-6. 컨테이너 안: 다시 실행하고 확인
 
 1. full_demo를 켤 터미널에서 `source /root/ros2_ws/install/setup.bash`를 먼저 합니다.
