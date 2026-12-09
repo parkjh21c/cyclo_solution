@@ -7,8 +7,8 @@ import warnings
 from ffw_grasp.grasp_check import grasp_shares, GraspCheckParams
 from ffw_grasp.grasp_planner import (
     add_time, basket_core, boxes_outside, ceiling_stats, fit_basket, GraspParams, in_boxes,
-    matrix_to_quat, merge_planes, merge_targets, near_any, object_box, on_plane, pick_target,
-    plan_grasp, quat_to_matrix, rank_objects, scene_points, Target)
+    is_standing, matrix_to_quat, merge_planes, merge_targets, near_any, object_box, on_plane,
+    pick_target, plan_grasp, quat_to_matrix, rank_objects, scene_points, Target)
 from ffw_grasp.frame_select import select_buffered
 from ffw_grasp.overlay import draw_basket, draw_grasp
 from ffw_vision.camera_config import declare_camera_parameters, load_camera_config
@@ -188,6 +188,8 @@ class GraspPlannerNode(Node):
         self.declare_parameter('angle_agree_deg', 20.0)  # frame angles this close are one group
         self.declare_parameter('object_radius_px', 10.0)  # same object in the next frame
         self.declare_parameter('standing_min_height', 0.0)  # m; pose from median height, 0 = vote
+        # standing objects first (a standing one left in the basket hits the cup while pouring)
+        self.declare_parameter('standing_first', True)
         self.declare_parameter('max_camera_motion', 0.002)  # m between first and last frame
         self.declare_parameter('max_camera_turn_deg', 0.5)
         self.declare_parameter('skip_radius', 0.025)  # m: skip_last leaves out objects this near
@@ -201,8 +203,8 @@ class GraspPlannerNode(Node):
             raise ValueError('grasp_planner needs depth_topic and camera_info_topic')
         names = ('base_frame', 'end_effector_frame', 'depth_scale', 'frames', 'min_frames',
                  'timeout_sec', 'max_center_jitter_px', 'angle_agree_deg', 'object_radius_px',
-                 'standing_min_height', 'max_camera_motion', 'max_camera_turn_deg', 'skip_radius',
-                 'buffered_max_age')
+                 'standing_min_height', 'standing_first', 'max_camera_motion',
+                 'max_camera_turn_deg', 'skip_radius', 'buffered_max_age')
         for name in names:
             setattr(self, name, self.get_parameter(name).value)
 
@@ -417,9 +419,16 @@ class GraspPlannerNode(Node):
             if usable:
                 raise PlanFailure('view', 'no support plane in the frames with a target')
             raise PlanFailure('unsure', "objects seen but none usable ('?' or no height)")
-        # objects best first (highest median score); the first one with a grasp wins
-        ranked = rank_objects(found, self.object_radius_px, self.min_frames)
+        # objects best first (standing ones first, then the highest median score); the first
+        # one with a grasp wins
+        ranked = rank_objects(found, self.object_radius_px, self.min_frames,
+                              self.standing_first, self.standing_min_height)
         seen = sum(len(targets) >= self.min_frames for targets, _ in ranked)
+        standing = sum(len(targets) >= self.min_frames
+                       and is_standing(targets, self.standing_min_height)
+                       for targets, _ in ranked)
+        order = ('standing first, then highest score' if self.standing_first
+                 else 'highest score')
         reasons, failed, skipped = [], None, 0
         for n, (targets, which) in enumerate(ranked, 1):
             try:
@@ -440,8 +449,10 @@ class GraspPlannerNode(Node):
             add_time(self.timings, 'publish', start)
             self.publish_scene_objects(ranked, frames, result, n)
             self.last_xy = result[-1]
-            others = (f' (object {n} of {len(ranked)}; ' + '; '.join(reasons) + ')' if n > 1
-                      else f' (highest score of {seen} objects)' if seen > 1 else '')
+            others = (f' (object {n} of {len(ranked)}, {order}, {standing} of {seen} standing; '
+                      + '; '.join(reasons) + ')' if n > 1
+                      else f' ({order} of {seen} objects, {standing} standing)' if seen > 1
+                      else '')
             return f'{result[1]}{others}; {len(grasp.options)} options'
         if failed is not None:
             start = time.perf_counter()

@@ -6,9 +6,9 @@ import unittest
 import cv2
 from ffw_grasp.grasp_planner import (
     add_time, away_roll_sign, backup_rolls, Basket, basket_core, boxes_outside, ceiling_stats,
-    fit_basket, GraspParams, in_boxes, matrix_to_quat, merge_planes, merge_targets, near_any,
-    object_box, pick_object, pick_target, plan_grasp, quat_to_matrix, rank_objects,
-    scene_points, Target, top_face, UP, veil_pixels)
+    fit_basket, GraspParams, in_boxes, is_standing, matrix_to_quat, merge_planes,
+    merge_targets, near_any, object_box, pick_object, pick_target, plan_grasp, quat_to_matrix,
+    rank_objects, scene_points, Target, top_face, UP, veil_pixels)
 from ffw_vision.blob_detector import normalize_angle
 from ffw_vision.seg_detector import pixel_rays, project
 import numpy as np
@@ -446,6 +446,31 @@ class TestMerge(unittest.TestCase):
         self.assertEqual([targets[0].u for targets, _ in ranked], [200.0, 100.0, 300.0])
         self.assertEqual(ranked[2][1], [0, 1, 2])
         self.assertEqual(pick_object(frames, 10.0, 7)[0], ranked[0][0])
+
+    def test_rank_objects_standing_first(self):
+        # lying 0.9, standing 0.6 (median top 46.5 mm), standing 0.95 seen in 3 frames only
+        frames = [[target(u=100.0, score=0.9),
+                   target(u=200.0, score=0.6, pose='standing', height=0.0465)]
+                  for _ in range(8)]
+        for i in range(3):
+            frames[i].append(target(u=300.0, score=0.95, pose='standing', height=0.0465))
+
+        def order(*args):
+            return [targets[0].u for targets, _ in rank_objects(frames, 10.0, 7, *args)]
+        self.assertEqual(order(), [100.0, 200.0, 300.0])  # off: score order
+        self.assertEqual(order(False, 0.042), [100.0, 200.0, 300.0])
+        self.assertEqual(order(True, 0.042), [200.0, 100.0, 300.0])
+        self.assertEqual(order(True, 0.0), [200.0, 100.0, 300.0])  # pose label vote
+        self.assertEqual(pick_object(frames, 10.0, 7, True, 0.042)[0][0].u, 200.0)
+
+    def test_is_standing_by_median_height_or_label(self):
+        # a tilted object flips its label; the median height decides when the threshold is set
+        low = [target(pose='standing', height=0.040)] * 3 + [target(height=0.038)] * 4
+        high = [target(height=0.044)] * 4 + [target(pose='standing', height=0.047)] * 3
+        self.assertFalse(is_standing(low, 0.042))
+        self.assertTrue(is_standing(high, 0.042))
+        self.assertFalse(is_standing(high, 0.0))  # label vote: 4 lying, 3 standing
+        self.assertTrue(is_standing(low[:3], 0.0))
 
     def test_near_any(self):
         self.assertFalse(near_any((0.5, -0.2), [], 0.025))

@@ -200,14 +200,23 @@ def pick_target(targets):
     return max(measured, key=lambda t: t.score) if measured else None
 
 
-def rank_objects(frames, radius, min_count):
+def is_standing(targets, standing_min_height=0.0):
+    """True if the object of these targets stands: median top height at least
+    standing_min_height (> 0), else the majority pose label (as merge_targets decides)."""
+    if standing_min_height > 0:
+        return float(np.median([t.top_height for t in targets])) >= standing_min_height
+    return Counter(t.pose_label for t in targets).most_common(1)[0][0] == 'standing'
+
+
+def rank_objects(frames, radius, min_count, standing_first=False, standing_min_height=0.0):
     """Objects over frames, best first: [(targets, frame indices)].
 
     frames: per frame, the targets Vision found. Targets with a measured height are matched
     to the objects of the frames before by center (nearest first, one per object and frame,
     within radius px), others start a new object. Order: seen in min_count frames or more
-    first, then the higher median score (the best of a single frame may change between two
-    objects), then more frames.
+    first, then (standing_first) standing objects (is_standing; a standing one left in the
+    basket hits the cup while pouring, user 2026-12-09), then the higher median score (the
+    best of a single frame may change between two objects), then more frames.
     """
     objects = []  # [last center, [(frame index, target)]]
     for f, targets in enumerate(frames):
@@ -229,15 +238,18 @@ def rank_objects(frames, radius, min_count):
         raise ValueError('no target in any frame')
 
     def rank(o):
-        return len(o[1]) >= min_count, float(np.median([t.score for _, t in o[1]])), len(o[1])
+        targets = [t for _, t in o[1]]
+        return (len(o[1]) >= min_count,
+                standing_first and is_standing(targets, standing_min_height),
+                float(np.median([t.score for t in targets])), len(o[1]))
     objects.sort(key=rank, reverse=True)  # stable: ties keep the first seen first
     return [([t for _, t in o[1]], [f for f, _ in o[1]]) for o in objects]
 
 
-def pick_object(frames, radius, min_count):
+def pick_object(frames, radius, min_count, standing_first=False, standing_min_height=0.0):
     """The best object of rank_objects: (targets, frame indices, objects seen in min_count
     frames or more)."""
-    ranked = rank_objects(frames, radius, min_count)
+    ranked = rank_objects(frames, radius, min_count, standing_first, standing_min_height)
     seen = sum(len(targets) >= min_count for targets, _ in ranked)
     return ranked[0][0], ranked[0][1], seen
 
