@@ -463,6 +463,24 @@ class TestMerge(unittest.TestCase):
         self.assertEqual(order(True, 0.0), [200.0, 100.0, 300.0])  # pose label vote
         self.assertEqual(pick_object(frames, 10.0, 7, True, 0.042)[0][0].u, 200.0)
 
+    def test_rank_objects_by_key_after_standing(self):
+        # key = -u stands in for -base y: the smallest u first, whatever the score
+        frames = [[target(u=300.0, score=0.9), target(u=100.0, score=0.6),
+                   target(u=200.0, score=0.7, pose='standing', height=0.0465)]
+                  for _ in range(8)]
+        for i in range(3):
+            frames[i].append(target(u=50.0, score=0.95))  # few frames: still last
+
+        def order(standing_first):
+            ranked = rank_objects(frames, 10.0, 7, standing_first, 0.042,
+                                  key=lambda targets, which: -targets[0].u)
+            return [targets[0].u for targets, _ in ranked]
+        self.assertEqual(order(False), [100.0, 200.0, 300.0, 50.0])
+        self.assertEqual(order(True), [200.0, 100.0, 300.0, 50.0])
+        seen = []
+        rank_objects(frames, 10.0, 7, key=lambda targets, which: seen.append(which) or 0.0)
+        self.assertIn([0, 1, 2], seen)  # frame indices of the object seen in 3 frames
+
     def test_is_standing_by_median_height_or_label(self):
         # a tilted object flips its label; the median height decides when the threshold is set
         low = [target(pose='standing', height=0.040)] * 3 + [target(height=0.038)] * 4

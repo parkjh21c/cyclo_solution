@@ -15,6 +15,9 @@
     # standing objects are picked first (seen in min_frames, then score): a standing one left in
     # the basket hits the cup while pouring (menu 8, user 2026-12-09); false = score order only
     standing_first: true
+    # then: right_first = smallest base y (robot's right) first (user 2026-12-09); score = the
+    # highest median detection score first
+    order: right_first
     # check_grasp: where a held object shows in the 424x240 wrist depth (2026-12-04: held
     # 1.00 in 7 bags, one finger folded 0.00 in 4; a half folded finger reaches u 127); u_min, v_min, u_max, v_max
     check_roi: [128, 112, 144, 130]

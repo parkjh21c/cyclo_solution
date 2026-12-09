@@ -208,15 +208,18 @@ def is_standing(targets, standing_min_height=0.0):
     return Counter(t.pose_label for t in targets).most_common(1)[0][0] == 'standing'
 
 
-def rank_objects(frames, radius, min_count, standing_first=False, standing_min_height=0.0):
+def rank_objects(frames, radius, min_count, standing_first=False, standing_min_height=0.0,
+                 key=None):
     """Objects over frames, best first: [(targets, frame indices)].
 
     frames: per frame, the targets Vision found. Targets with a measured height are matched
     to the objects of the frames before by center (nearest first, one per object and frame,
     within radius px), others start a new object. Order: seen in min_count frames or more
     first, then (standing_first) standing objects (is_standing; a standing one left in the
-    basket hits the cup while pouring, user 2026-12-09), then the higher median score (the
-    best of a single frame may change between two objects), then more frames.
+    basket hits the cup while pouring, user 2026-12-09), then the higher key(targets, frame
+    indices) (None = median score: the best of a single frame may change between two
+    objects; the node passes -base y for the rightmost first, user 2026-12-09), then more
+    frames.
     """
     objects = []  # [last center, [(frame index, target)]]
     for f, targets in enumerate(frames):
@@ -239,9 +242,11 @@ def rank_objects(frames, radius, min_count, standing_first=False, standing_min_h
 
     def rank(o):
         targets = [t for _, t in o[1]]
+        value = (float(np.median([t.score for t in targets])) if key is None
+                 else float(key(targets, [f for f, _ in o[1]])))
         return (len(o[1]) >= min_count,
                 standing_first and is_standing(targets, standing_min_height),
-                float(np.median([t.score for t in targets])), len(o[1]))
+                value, len(o[1]))
     objects.sort(key=rank, reverse=True)  # stable: ties keep the first seen first
     return [([t for _, t in o[1]], [f for f, _ in o[1]]) for o in objects]
 

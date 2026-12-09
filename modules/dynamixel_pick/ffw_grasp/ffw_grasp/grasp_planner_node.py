@@ -190,6 +190,8 @@ class GraspPlannerNode(Node):
         self.declare_parameter('standing_min_height', 0.0)  # m; pose from median height, 0 = vote
         # standing objects first (a standing one left in the basket hits the cup while pouring)
         self.declare_parameter('standing_first', True)
+        # after standing_first: score = highest median score, right_first = smallest base y
+        self.declare_parameter('order', 'score')
         self.declare_parameter('max_camera_motion', 0.002)  # m between first and last frame
         self.declare_parameter('max_camera_turn_deg', 0.5)
         self.declare_parameter('skip_radius', 0.025)  # m: skip_last leaves out objects this near
@@ -203,10 +205,12 @@ class GraspPlannerNode(Node):
             raise ValueError('grasp_planner needs depth_topic and camera_info_topic')
         names = ('base_frame', 'end_effector_frame', 'depth_scale', 'frames', 'min_frames',
                  'timeout_sec', 'max_center_jitter_px', 'angle_agree_deg', 'object_radius_px',
-                 'standing_min_height', 'standing_first', 'max_camera_motion',
+                 'standing_min_height', 'standing_first', 'order', 'max_camera_motion',
                  'max_camera_turn_deg', 'skip_radius', 'buffered_max_age')
         for name in names:
             setattr(self, name, self.get_parameter(name).value)
+        if self.order not in ('score', 'right_first'):
+            raise ValueError(f"order must be 'score' or 'right_first', not '{self.order}'")
 
         self.lock = threading.Lock()
         self.done = threading.Event()
@@ -419,16 +423,19 @@ class GraspPlannerNode(Node):
             if usable:
                 raise PlanFailure('view', 'no support plane in the frames with a target')
             raise PlanFailure('unsure', "objects seen but none usable ('?' or no height)")
-        # objects best first (standing ones first, then the highest median score); the first
-        # one with a grasp wins
+        # objects best first (standing ones first, then the highest median score or the
+        # rightmost); the first one with a grasp wins
+        def rightmost(targets, which):  # larger first: the robot's right is base -y
+            return -self.base_y(targets, [used[i] for i in which], info)
+        key = rightmost if self.order == 'right_first' else None
         ranked = rank_objects(found, self.object_radius_px, self.min_frames,
-                              self.standing_first, self.standing_min_height)
+                              self.standing_first, self.standing_min_height, key)
         seen = sum(len(targets) >= self.min_frames for targets, _ in ranked)
         standing = sum(len(targets) >= self.min_frames
                        and is_standing(targets, self.standing_min_height)
                        for targets, _ in ranked)
-        order = ('standing first, then highest score' if self.standing_first
-                 else 'highest score')
+        then = 'rightmost' if self.order == 'right_first' else 'highest score'
+        order = f'standing first, then {then}' if self.standing_first else then
         reasons, failed, skipped = [], None, 0
         for n, (targets, which) in enumerate(ranked, 1):
             try:
@@ -462,6 +469,18 @@ class GraspPlannerNode(Node):
         raise PlanFailure('skipped' if skipped == len(ranked) else 'objects',
                           f'{len(ranked)} objects, none graspable: '
                           + '; '.join(reasons))
+
+    def base_y(self, targets, used, info):
+        """Base y of an object's top center for ordering only: median pixel and top height on
+        the merged plane of its frames, at the camera pose of its last frame."""
+        plane = merge_planes([frame[0].support_plane for frame in used])
+        header = used[-1][0].header
+        rotation, translation = self.lookup(self.base_frame, header.frame_id,
+                                            Time.from_msg(header.stamp))
+        top = on_plane(float(np.median([t.u for t in targets])),
+                       float(np.median([t.v for t in targets])), info.k, info.d, plane[0],
+                       plane[1], float(np.median([t.top_height for t in targets])))
+        return float((rotation @ top + translation)[1])
 
     def plan_object(self, targets, used, info, total):
         """Grasp of one object over its frames: (grasp, summary, basket, plane, rotation,
