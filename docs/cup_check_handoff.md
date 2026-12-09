@@ -115,7 +115,6 @@ STOP부터 놓기까지 약 10 s. 컵 충돌 없음. 아직 시험하지 않은 
 
 - `wrist_cup_presence.py`: 레이캐스트 모델과 느린 격자 검색
 - `rim_locate_check.py`: 빠른 링 탐색 검증. `wrist_cup_presence.py`와 같은 폴더에 둔다.
-- `wrist_rim_at_approach.py`, `head_cup_roi_check.py`: 폐기된 방식의 기록용
 
 bag은 Jetson `~/ai_worker_demo/bags/20261207_head_cup/`(`wrist_approach_view`, `cup_moved_test`)에 있다.
 결과는 `~/ai_worker_demo/results/20261207_head_cup/`에 있다.

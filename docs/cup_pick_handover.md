@@ -251,7 +251,6 @@ ros2 param set /handover_demo pour_fixed.enabled true
 |---|---|
 | `scripts/generate_cup_handover_targets.py` | 넘김 목표 관절값·자세를 IK로 풀어 YAML 출력. `--simultaneous`는 양팔 동시(시험 실패, 아래) |
 | `scripts/cup_layout_check.py` | 넘김 지점 후보의 도달·충돌 점검, 위 도구들의 공용 라이브러리 |
-| `scripts/right_ready_check.py` | `cup_carry` 직후 자세에서 오른손 대기 거리 후보별 경로 충돌 점검 |
 | `scripts/generate_cup_pour_targets.py` | 붓기 목표 점검(읽기 전용). 손 방향·붓는 방향·위치 후보별 도달·충돌 표. 출력 YAML은 실행에 쓰지 않음 |
 | `scripts/ptp_path_check.py` | YAML의 관절 단계를 지금 상태에서 PTP로 갈 때 시작·경로 충돌 점검, `--via-search`로 경유 자세 탐색 |
 | `scripts/basket_info.py` | 장면의 바구니·테이블 위치와 크기 출력 |

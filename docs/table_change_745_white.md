@@ -36,7 +36,7 @@
 | `robot_calibration.yaml` | 카메라·팔 오차라 책상 높이와 무관 |
 | `wrist_table_init.py` `level_search` [0.69, 0.78] | 새 측정값 0.750·0.760이 범위 안 |
 | C++ 소스 | 절대 높이 하드코딩 없음 |
-| `right_ready_check.py`, `cup_layout_check.py`의 `--transfer-bottom-z` | 오프라인 분석 도구 기본값(런타임 미사용) |
+| `cup_layout_check.py`의 `--transfer-bottom-z` | 오프라인 분석 도구 기본값(런타임 미사용) |
 
 ## 2. 확인 결과 (메뉴 1)
 
