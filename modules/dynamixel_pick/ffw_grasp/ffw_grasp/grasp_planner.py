@@ -417,9 +417,8 @@ def veil_pixels(depth, step, jump):
 
 def finger_blocks(points, heights, center, close_axis, normal, opening, tip_height, params,
                   lean=None, tilt=0.0, timings=None):
-    """Most scene points inside either finger's space; the finger thickens above its tip.
+    """Most scene points inside either finger's space (finger_masks).
 
-    A tilted finger runs toward lean (camera frame, in the plane) by tan(tilt) per height.
     timings: dict that gets the call count and seconds of 'finger' and its parts (None = off).
     """
     start = time.perf_counter()
@@ -442,19 +441,44 @@ def blocking_points(points, heights, center, close_axis, normal, opening, tip_he
     return points[worst], heights[worst]
 
 
+def finger_axis(normal, close_axis, lean, tilt):
+    """Finger axis (end effector z): normal tilted by tilt toward lean, about close_axis."""
+    if not tilt:
+        return normal
+    side = lean - (lean @ close_axis) * close_axis - (lean @ normal) * normal
+    side /= np.linalg.norm(side)
+    return math.cos(tilt) * normal + math.sin(tilt) * side
+
+
+def from_tip(points, heights, center, normal, tip_height):
+    """points - the fingertip center (tip_height above the plane, under center)."""
+    rel = points - center
+    rel += np.outer(heights - tip_height - rel @ normal, normal)
+    return rel
+
+
 def finger_masks(points, heights, center, close_axis, normal, opening, tip_height, params,
                  lean=None, tilt=0.0, timings=None):
-    """Scene points inside each finger's space (see finger_blocks)."""
+    """Scene points inside each finger's space, in the gripper's own frame: z = finger_axis
+    (tilted toward lean), y = close_axis, x across both.
+
+    A finger starts at its end face (square to z, through the fingertip center tip_height above
+    the plane under center) and runs up z without end, so the straight approach along z passes
+    only through checked space (the finger only grows upward).
+    It thickens outward along y as it runs up z (finger_tip -> finger_thick over taper_height,
+    at most finger_max) and widens along x (finger_width -> finger_width_root over
+    finger_length). Up to 2026-12-09 a tilted finger was a vertical one shifted toward lean by
+    tan(tilt) per height: measured level, its width was cos(tilt) too narrow and the low corner
+    of its tilted end face was left out (beside-neighbors were hit on the way down).
+    """
     start = time.perf_counter()
-    dz = heights - tip_height
-    rel = points - center
-    if tilt:
-        rel = rel - np.outer(dz * math.tan(tilt), lean)
+    z = finger_axis(normal, close_axis, lean, tilt)
+    rel = from_tip(points, heights, center, normal, tip_height)
     start = add_time(timings, 'finger:rel', start)
+    run = rel @ z  # length up the finger from its end face
     along = rel @ close_axis
-    across = np.abs(rel @ np.cross(normal, close_axis))
+    across = np.abs(rel @ np.cross(close_axis, z))
     start = add_time(timings, 'finger:proj', start)
-    run = dz / math.cos(tilt)  # length along the finger
     thick = np.minimum(params.finger_tip + (params.finger_thick - params.finger_tip)
                        * run / params.taper_height, params.finger_max)
     width = params.finger_width
@@ -462,7 +486,7 @@ def finger_masks(points, heights, center, close_axis, normal, opening, tip_heigh
         width = width + (params.finger_width_root - width) * np.clip(
             run / params.finger_length, 0.0, 1.0)
     start = add_time(timings, 'finger:shape', start)
-    near = (dz > 0) & (across <= width / 2)
+    near = (run > 0) & (across <= width / 2)
     masks = [near & (out >= 0) & (out <= thick)
              for out in (along - opening / 2, -along - opening / 2)]
     add_time(timings, 'finger:mask', start)
@@ -687,7 +711,7 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
                 body = body_blocks(points, tip_point, np.cross(y_cam, z_cam), y_cam, z_cam,
                                    params, checks)
                 last = (tilt, cand_tip, blocked, body)
-                if blocked < params.obstacle_points and body < params.obstacle_points:
+                if max(blocked, body) < params.obstacle_points:
                     free.append(tilt)
                     first = first or last
             return free, first, last
@@ -713,9 +737,11 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
                      f' high)')
         reason = ('too wide' if grip + 2 * params.min_clearance > params.max_open
                   else f'blocked {blocked}{where}' if blocked >= params.obstacle_points
-                  else f'body blocked {body}' if body >= params.obstacle_points else '')
+                  else f'body blocked {body}' if body >= params.obstacle_points
+                  else '')
         z_axis = math.cos(tilt) * UP + math.sin(tilt) * lean
-        candidates.append(Candidate(name, close_axis, grip, opening, max(blocked, body), reason,
+        candidates.append(Candidate(name, close_axis, grip, opening, max(blocked, body),
+                                    reason,
                                     y, turn, tilt, z_axis, lean_cam, lean, cand_tip,
                                     tuple(free), narrow=tuple(narrow) if reason != 'too wide'
                                     else (), block_points=shown))

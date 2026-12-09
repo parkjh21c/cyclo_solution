@@ -6,7 +6,7 @@ import unittest
 import cv2
 from ffw_grasp.grasp_planner import (
     add_time, away_roll_sign, backup_rolls, Basket, basket_core, boxes_outside, ceiling_stats,
-    fit_basket, GraspParams, in_boxes, is_standing, matrix_to_quat, merge_planes,
+    finger_blocks, fit_basket, GraspParams, in_boxes, is_standing, matrix_to_quat, merge_planes,
     merge_targets, near_any, object_box, pick_object, pick_target, plan_grasp, quat_to_matrix,
     rank_objects, scene_points, Target, top_face, UP, veil_pixels)
 from ffw_vision.blob_detector import normalize_angle
@@ -357,6 +357,46 @@ class TestPlanGrasp(unittest.TestCase):
         g3 = scene.plan(scene.target(*LYING), params=replace(PARAMS, arm_z_bias=0.005))
         np.testing.assert_allclose(g3.tip, g1.tip, atol=1e-9)  # the target itself stays
         np.testing.assert_allclose(g3.position - g1.position, [0.0, 0.0, -0.005], atol=1e-9)
+
+
+class TestFingerSpace(unittest.TestCase):
+    """finger_blocks in the tilted gripper's own frame: plane normal up, closing along y,
+    tilted toward -x (the robot)."""
+
+    N, Y, LEAN = np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0]), np.array([-1.0, 0.0, 0.0])
+    FINGER = replace(PARAMS, finger_tip=0.005, finger_thick=0.020, taper_height=0.030,
+                     finger_max=0.025, finger_width=0.015)
+    OPENING, TIP = 0.058, 0.020  # fingertip center 20 mm above the plane, under the top center
+
+    def points(self, local, tilt_deg):
+        """Base points from (across, out past the +y finger's inner face, run up its axis)."""
+        t = math.radians(tilt_deg)
+        z = np.array([-math.sin(t), 0.0, math.cos(t)])
+        x = np.cross(self.Y, z)
+        tip = np.array([0.0, 0.0, self.TIP])
+        return np.array([tip + a * x + (self.OPENING / 2 + o) * self.Y + r * z
+                         for a, o, r in local])
+
+    def count(self, local, tilt_deg):
+        p = self.points(local, tilt_deg)
+        return finger_blocks(p, p @ self.N, np.array([0.0, 0.0, 0.034]), self.Y, self.N,
+                             self.OPENING, self.TIP, self.FINGER, self.LEAN,
+                             math.radians(tilt_deg))
+
+    def test_tilted_width_is_square_to_the_axis(self):
+        # 7 mm off the axis (of 7.5), 3 cm up a 40 deg finger: the old level width missed it
+        self.assertEqual(self.count([(0.007, 0.002, 0.030)], 40.0), 1)
+        self.assertEqual(self.count([(0.0085, 0.002, 0.030)], 40.0), 0)
+
+    def test_tilted_end_face_low_corner(self):
+        corner = (-0.007, 0.002, 0.001)
+        self.assertLess(self.points([corner], 40.0)[0, 2], self.TIP)  # under the tip center
+        self.assertEqual(self.count([corner], 40.0), 1)
+        self.assertEqual(self.count([(-0.007, 0.002, -0.001)], 40.0), 0)  # past the end face
+
+    def test_approach_column_up_the_axis(self):
+        self.assertEqual(self.count([(0.0, 0.010, 0.150)], 40.0), 1)
+        self.assertEqual(self.count([(0.0, 0.010, 0.150)], 0.0), 1)
 
 
 def target(u=100.0, v=50.0, angle=0.3, period=math.pi, pose='lying', height=0.034,
