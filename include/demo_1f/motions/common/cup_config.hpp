@@ -54,6 +54,7 @@ struct ApproachConfig {
   double gripper_scale{}, gripper_acceleration{};
   MotionScale withdraw;
   MotionScale view_line; // Cup view -> release LIN.
+  MotionScale view_travel; // PTP to the cup view, holding the cell.
   std::string validate(const std::string & arm) const;
 };
 

@@ -137,7 +137,10 @@ bool ApproachCupMotion::begin_cup_view() {
   const auto pose = cup_view_pose(estimated_cup_pose_.pose, config_, arm_);
   RCLCPP_INFO(logger(), "Cup view: PTP to TCP (%.3f, %.3f, %.3f), hand %.0f deg down",
       pose.position.x, pose.position.y, pose.position.z, config_.cup_view_pitch_deg);
-  return execute_step(fixed_step(pose));
+  auto step = fixed_step(pose);
+  step.velocity_scale = config_.view_travel.velocity; // Gentler than travel: the hand tips 70 deg.
+  step.acceleration_scale = config_.view_travel.acceleration;
+  return execute_step(step);
 }
 
 void ApproachCupMotion::count_view_frame() {

@@ -232,6 +232,7 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
   c.gripper_acceleration = gripper.acceleration;
   c.withdraw = speeds.resolve("approach.withdraw");
   c.view_line = speeds.resolve("approach.view_line");
+  c.view_travel = speeds.resolve("approach.view_travel");
   return c;
 }
 

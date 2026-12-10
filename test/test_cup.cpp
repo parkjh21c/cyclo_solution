@@ -44,6 +44,7 @@ ApproachConfig test_approach_config() {
   c.refine_correction_acceleration = .12;
   c.gripper_scale = c.gripper_acceleration = .15;
   c.withdraw = {.20, .05};
+  c.view_travel = {.15, .1};
   return c;
 }
 
@@ -88,6 +89,7 @@ rclcpp::NodeOptions cup_speed_options(std::vector<rclcpp::Parameter> overrides =
   add("approach.gripper", approach.gripper_scale, approach.gripper_acceleration);
   add("approach.withdraw", approach.withdraw.velocity, approach.withdraw.acceleration);
   add("approach.view_line", .2, .1);
+  add("approach.view_travel", approach.view_travel.velocity, approach.view_travel.acceleration);
   const auto pour = test_pour_config();
   add("pour.above", pour.ptp_speed, pour.ptp_acceleration);
   add("pour.return", pour.return_scale.velocity, pour.return_scale.acceleration);

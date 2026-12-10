@@ -73,6 +73,7 @@ handover_demo:
         gripper: {velocity: 1.0, acceleration: 1.0} # 5/6/0/d/l release, pre-open and close.
         withdraw: {velocity: 0.2, acceleration: 0.05} # d/l WITHDRAW_CUP; acceleration was one quarter of correction velocity.
         view_line: {velocity: 0.2, acceleration: 0.1} # 4/d/l cup view -> release LIN (approach.cup_view on).
+        view_travel: {velocity: 0.35, acceleration: 0.25} # 4/d/l PTP to the cup view holding the cell (travel 0.4/0.4 shook one out, 2026-12-10).
       cup_pick:
         ptp: {velocity: 0.35, acceleration: 0.7} # 6/d/l pregrasp and clear PTP (2026-11-26: 0.2 -> 0.28 -> 0.35; acceleration 0.4 -> 0.56 -> 0.7).
         insert: {velocity: 0.14, acceleration: 0.07} # 6/d/l insert, clear descent and LIN lift fallback (was 0.1/0.05; acceleration originally velocity / 4).
