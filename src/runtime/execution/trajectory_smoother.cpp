@@ -43,7 +43,6 @@ double seconds(const builtin_interfaces::msg::Duration & time) {
 }
 
 constexpr double kSegmentJoinTolerance = 1e-3; // rad; <~0.3 mm at the TCP.
-constexpr double kMeasuredBoundTolerance = 5e-3; // rad; ~3 encoder ticks (2*pi/4096 each).
 
 double distance(const Positions & first, const Positions & second) {
   double result = 0;
@@ -174,6 +173,29 @@ std::string out_of_bounds(const moveit::core::RobotState & state, double margin)
   return "unknown joint";
 }
 } // namespace
+
+void hold_measured_at_bounds(moveit::core::RobotState & state) {
+  for (const auto * joint : state.getRobotModel()->getActiveJointModels()) {
+    const auto & bounds = joint->getVariableBounds();
+    std::vector<double> values(state.getJointPositions(joint),
+        state.getJointPositions(joint) + joint->getVariableCount());
+    bool changed = false;
+    for (size_t i = 0; i < bounds.size(); ++i) {
+      const auto & b = bounds[i];
+      if (!b.position_bounded_) continue;
+      // Same rule as a held path joint: within the tolerance only; larger excursions still fail.
+      if (values[i] < b.min_position_ && values[i] >= b.min_position_ - kMeasuredBoundTolerance) {
+        values[i] = b.min_position_;
+        changed = true;
+      }
+      if (values[i] > b.max_position_ && values[i] <= b.max_position_ + kMeasuredBoundTolerance) {
+        values[i] = b.max_position_;
+        changed = true;
+      }
+    }
+    if (changed) state.setJointPositions(joint, values.data()); // Updates mimic joints too.
+  }
+}
 
 std::map<std::string, double> held_arm_targets(const Step & step, const Config & config) {
   if (step.hold_arm.empty()) return {};
@@ -489,6 +511,7 @@ void validate_smooth_path(const SmoothPath & path,
     ValidationStats * stats) {
   const auto & trajectory = path.trajectory.joint_trajectory;
   auto state = scene.getCurrentState();
+  hold_measured_at_bounds(state); // Path joints are overwritten at every sample below.
   // Limits and held joints are checked at every sample; collisions once any joint moved
   // collision_check_step since the last checked sample, and always at the first and last.
   std::vector<double> sampled(trajectory.joint_names.size()), checked;

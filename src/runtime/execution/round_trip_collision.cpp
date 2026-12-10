@@ -1,5 +1,6 @@
 #include "demo_1f/runtime/execution/round_trip_collision.hpp"
 #include "demo_1f/runtime/execution/round_trip_path.hpp"
+#include "demo_1f/runtime/execution/trajectory_smoother.hpp"
 #include <array>
 #include <cmath>
 #include <vector>
@@ -59,6 +60,7 @@ RoundTripCollisionChecks validate_round_trip_collision(
     segments.push_back(std::move(segment));
   }
   auto state = scene.getCurrentState();
+  hold_measured_at_bounds(state); // Path joints are overwritten at every sample below.
   collision_detection::CollisionRequest request;
   request.group_name = config.coordinated_group;
   request.contacts = false;

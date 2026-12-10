@@ -507,7 +507,25 @@ TEST_F(SmootherTest, HoldsMeasuredValuesJustPastABoundAtTheBound) {
     EXPECT_GE(point.positions[0], -2.0);
   }
   EXPECT_NO_THROW(validate_smooth_path(path, {first, second}, config, *scene));
-  path = smooth_segments({segment({{-2.01, 0}, {-1.6, 0.2}})}, {first}, config, model);
+  path = smooth_segments({segment({{-2.02, 0}, {-1.6, 0.2}})}, {first}, config, model);
+  EXPECT_THROW(validate_smooth_path(path, {first}, config, *scene), std::runtime_error);
+}
+
+TEST_F(SmootherTest, HoldsARestingJointOutsideThePathJustPastABoundAtTheBound) {
+  // The resting right arm read arm_r_joint2 1.2e-5 rad past its 0.0 bound and stalled a left
+  // open-gripper path (2026-12-10).
+  first.type = "gripper";
+  moveit_msgs::msg::RobotTrajectory open;
+  open.joint_trajectory.joint_names = {"j1"};
+  for (const double value : {0.0, 0.8}) {
+    trajectory_msgs::msg::JointTrajectoryPoint point;
+    point.positions = {value};
+    open.joint_trajectory.points.push_back(point);
+  }
+  const auto path = smooth_segments({open}, {first}, config, model);
+  scene->getCurrentStateNonConst().setVariablePosition("j2", 2 + 1.2e-5);
+  EXPECT_NO_THROW(validate_smooth_path(path, {first}, config, *scene));
+  scene->getCurrentStateNonConst().setVariablePosition("j2", 2.02);
   EXPECT_THROW(validate_smooth_path(path, {first}, config, *scene), std::runtime_error);
 }
 

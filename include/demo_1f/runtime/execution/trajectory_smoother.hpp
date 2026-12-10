@@ -1,5 +1,6 @@
 #pragma once
 
+#include "demo_1f/core/joint_bounds.hpp"
 #include "demo_1f/core/types.hpp"
 #include <moveit/planning_scene/planning_scene.hpp>
 #include <moveit_msgs/msg/robot_trajectory.hpp>
@@ -9,6 +10,10 @@ namespace demo_1f {
 // Call before rclcpp::init: use MoveIt's supported node-less logger fallback.
 // The deployed Jazzy logger otherwise keeps a ROS node alive until process exit.
 void initialize_moveit_logging();
+
+// Holds measured values within kMeasuredBoundTolerance past a URDF bound at the bound.
+// Validation applies it to joints a path does not move (the resting arm).
+void hold_measured_at_bounds(moveit::core::RobotState & state);
 
 struct SmoothPath {
   moveit_msgs::msg::RobotTrajectory trajectory;
