@@ -17,14 +17,14 @@ handover_demo:
     tf_spin_thread: true  # true: /tf on tf2_ros's own thread, not behind the spin_some loop
     settle_time: 0.25  # stop/cancel confirmation, gripper goal time tolerance, wheels
     arm_settle_time: 0.1  # normal arm step completion (2026-11-26: was settle_time 0.25)
-    stopped_velocity: 0.05  # 2026-12-01: was 0.03; the wrist read 0.031-0.032 rad/s after PICK_DYNAMIXEL and HANDOVER refused to start
+    stopped_velocity: 0.05  # the wrist read 0.031-0.032 rad/s after PICK_DYNAMIXEL and HANDOVER refused to start
     round_trip_wheel_velocity: 0.05  # pour round trip wheels only; 0 inherits stopped_velocity
     cancel_timeout: 5.0
     gripper_stop_mode: position_window
     require_passive_gripper_stationary: false
     gripper_stop_window: 0.5
-    gripper_completion_window: 0.15  # 2026-11-26: was 0.25
-    gripper_settle_time: 0.05  # 2026-11-26: was 0.1
+    gripper_completion_window: 0.15
+    gripper_settle_time: 0.05
     gripper_stop_position_tolerance: 0.004
     gripper_stop_max_gap: 0.1
     gripper_goal_tolerance: 0.004
@@ -137,42 +137,6 @@ handover_demo:
         - receiver_close
         - giver_release
         - retreat_together
-        # - giver_home_via
-        # - giver_home
-        # Right arm back to the initial pose (cup handover targets assume it): PTP via j1+j3 first,
-        # the direct PTP line crosses basket_table (ptp_path_check: 39 mm clear); OMPL if PTP fails.
-        giver_home_via:
-          type: joint
-          arm: giver
-          fallback_pipeline: ompl
-          fallback_planner: RRTConnectkConfigDefault
-          fallback_attempts: 3
-          tolerance: 0.05
-          timeout: 45.0
-          target:
-          - 1.05
-          - -0.65717678
-          - 0.0
-          - -1.50082468
-          - -1.9681034
-          - 1.43097349
-          - 0.27834375
-        giver_home:
-          type: joint
-          arm: giver
-          fallback_pipeline: ompl
-          fallback_planner: RRTConnectkConfigDefault
-          fallback_attempts: 3
-          tolerance: 0.01
-          timeout: 45.0
-          target:
-          - 1.05
-          - 0.0
-          - 0.0
-          - -2.27
-          - 0.0
-          - 0.35
-          - 0.0
         face_each_other:
           type: dual_joint
           joint_line: true # Straight joint path; OMPL once if its smoothed path collides.
@@ -271,7 +235,6 @@ handover_demo:
           tolerance: 0.05
           timeout: 45.0
           # retreat + (.95,.5,.5,.95,.5,.5,.5) of the way home: no joint reverses, ~60 mm from demo_table
-          # (compare_return_paths via_2, robot run 2026-11-23: 5.3 s path, return done in 6.1 s).
           target:
           - 0.9897
           - -0.3286
@@ -528,7 +491,7 @@ handover_demo:
           timeout: 30.0
           arm: giver
           target:
-          - 0.384  # 2026-12-04: was 0.38, follows the left hold
+          - 0.384
           - 0.066022
           - 0.939235  # desk 72 cm, tools/set_desk.py
           - -0.430459
@@ -558,7 +521,7 @@ handover_demo:
           arm: receiver
           timeout: 30.0
           target:
-          - 0.384  # 2026-12-04: was 0.38, follows the left hold
+          - 0.384
           - -0.058978  # 2026-11-27: was -0.053978; 5 mm deeper (menu 7 right grip pulls the cup toward -y)
           - 0.939235  # desk 72 cm, tools/set_desk.py
           - -0.430459

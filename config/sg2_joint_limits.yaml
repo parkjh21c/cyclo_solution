@@ -153,8 +153,8 @@ joint_limits:
     has_velocity_limits: true
     max_velocity: 2.0
     has_acceleration_limits: true
-    max_acceleration: 8.0  # 2026-11-26: was 4.0 (2026-11-24: 2.0)
+    max_acceleration: 8.0
     has_deceleration_limits: true
     max_deceleration: -8.0
     has_jerk_limits: true
-    max_jerk: 80.0  # 2026-11-26: was 40.0 (~1.1 s for 0.8 rad, now ~0.86 s); 20.0 took 1.5 s
+    max_jerk: 80.0

@@ -5,7 +5,7 @@ handover_demo:
       default: {velocity: 0.15, acceleration: 0.15} # All demo menus; includes menu 1 open_left/open_right.
       sequences: # motion_sequences/<sequence>/<step>; omitted scales inherit default.
         initial_pose:
-          observe_robot: {velocity: 0.35, acceleration: 0.35} # 1/d/l observe_robot.
+          observe_robot: {velocity: 0.35, acceleration: 0.35}
         look_right:
           turn_head: {velocity: 0.3, acceleration: 0.3} # 4–9/0/d/l turn_head.
         look_left:
@@ -19,8 +19,6 @@ handover_demo:
           giver_release: {velocity: 1.0, acceleration: 1.0} # 3 (reverse action) giver_release.
           retreat_together: {velocity: 0.4, acceleration: 0.4} # 3 (reverse action) retreat_together.
         right_to_left:
-          giver_home_via: {velocity: 0.35, acceleration: 0.35} # 3/d/l giver_home_via. Inactive unless enabled in motion_sequences.steps.
-          giver_home: {velocity: 0.35, acceleration: 0.35} # 3/d/l giver_home. Inactive unless enabled in motion_sequences.steps.
           face_each_other: {velocity: 0.56, acceleration: 0.56} # 3/d/l face_each_other.
           open_approach: {velocity: 0.56, acceleration: 0.56} # 3/d/l open_approach.
           receiver_close: {velocity: 1.0, acceleration: 1.0} # 3/d/l receiver_close.

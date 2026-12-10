@@ -80,7 +80,7 @@ void check_demo_scales(double multiplier) {
   const auto pour = load_pour_config(node, speeds);
   EXPECT_DOUBLE_EQ(node.get_parameter("speeds.override").as_double(), multiplier);
   EXPECT_TRUE(node.describe_parameter("speeds.override").read_only);
-  EXPECT_TRUE(speeds.unused(node).empty()); // Inactive right_to_left via/home are defined steps.
+  EXPECT_TRUE(speeds.unused(node).empty());
 
   expect_scale({config.velocity_scale, config.acceleration_scale}, {.15, .15}, multiplier);
   size_t steps = 0;
@@ -97,9 +97,6 @@ void check_demo_scales(double multiplier) {
   }
   EXPECT_EQ(steps, sequence_baseline.size());
   EXPECT_TRUE(left_joint_sequence_error(config, "left_recover_via").empty()); // Startup check.
-  // These two configured steps remain dormant until added to the sequence order.
-  expect_scale(speeds.resolve("sequences.right_to_left.giver_home_via"), {.35, .35}, multiplier);
-  expect_scale(speeds.resolve("sequences.right_to_left.giver_home"), {.35, .35}, multiplier);
 
   expect_scale({approach.travel_scale, approach.travel_acceleration}, {.4, .4}, multiplier);
   expect_scale({approach.refine_speed, approach.refine_acceleration}, {.06, .015}, multiplier);

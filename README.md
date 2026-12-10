@@ -20,27 +20,37 @@ MoveIt에서 손에 붙은 컵 모델(`demo_place_cup`)을 떼고 삭제합니�
 `ai_worker`의 인식·파지·해석 IK 코드는 `modules/dynamixel_pick/`에 포함되어 있습니다.
 빌드, 인식 의존성, 실행 및 복구 방법은 [통합 데모 설명](docs/dynamixel_demo.md)을 참고하세요.
 
-### 1. bringup (터미널 1, ai_worker)
+### 1. bringup + 손목 카메라 (터미널 1, ai_worker 컨테이너)
 
 ```bash
-ros2 launch ffw_bringup ffw_sg2_follower_ai.launch.py launch_cameras:=false
+ros2 launch ffw_bringup ffw_sg2_follower_ai.launch.py launch_cameras:=demo
 
 or
 
-ffw_sg2_follower_ai launch_cameras:=false
+ffw_sg2_follower_ai launch_cameras:=demo
 ```
 
 - `init_position_file` 은 쓰지 않는다. custom 자세는 head 0.76 이 URDF 상한 0.6951 을 넘어 핸드오버 smoother 가 실패한다.
-
-### 2. 카메라 켜기 (터미널 2, ai_worker) ← 이번 질문
-
-한 번에 (권장): ZED 를 먼저 켜고 10 s 뒤 손목 D405 를 켠다.
+- `launch_cameras:=demo`: 손목 D405 두 대만 켠다(ZED 끔). 설정은 `ffw_vision/launch/wrist_cameras.launch.py` 와 같다.
+  - colorizer 끔: depth 를 미터값(16UC1)으로 그대로 보낸다.
+  - align_depth 켬: `aligned_depth_to_color/image_raw` 토픽을 추가로 만든다.
+- 이 값은 로봇 ai_worker 의 `ffw_bringup/launch/ffw_sg2_follower_ai.launch.py` 를 수정해서 추가했다(2026-12-08). 원본 ai_worker 에는 `true`/`false` 만 있다.
+- 카메라는 bringup 20 s 뒤 켜지고, 토픽이 나오기까지 조금 더 걸린다. 데모를 켜기 전에 아래를 확인한다.
 
 ```bash
-source /workspace/vision_ws/install/setup.bash
-ros2 launch ffw_vision demo_cameras.launch.py
-# 손목 시작 지연 바꾸기: wrist_delay:=5.0
+ros2 topic echo --once /camera_left/camera_left/depth/image_rect_raw --field encoding                # 16UC1
+ros2 topic echo --once /camera_right/camera_right/aligned_depth_to_color/image_raw --field encoding  # 16UC1
 ```
+
+### 2. (대안) 카메라를 따로 켜기 (터미널 2, ai_worker 컨테이너)
+
+bringup 을 `launch_cameras:=false` 로 켰을 때만 쓴다. 결과는 1 의 `demo` 와 같다.
+
+```bash
+ros2 launch ffw_vision wrist_cameras.launch.py
+```
+
+- bringup 기본값(`launch_cameras:=true`)은 colorizer 켬, align 꺼짐이다. 이때 depth 가 색 입힌 RGB 로 나와서 손목 인식 노드가 `DEPTH_INVALID` 를 낸다.
 
 ### 3. launch full_demo & action_runner (터미널 3, 4, orin 컨테이너)
 
@@ -679,7 +689,6 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
 `handover.yaml`의 `motion_sequences`에 세 시퀀스가 필요합니다.
 
 - `cup_left_to_right`: 컵을 든 왼손과 오른손 대기 자세. 현재 설정은 `cup_ready` 한 단계로, 왼손(컵을 든 채 넘김 자세)과 오른손(잡는 위치 8cm 뒤)이 `dual_joint` 관절 직선 하나로 동시에 움직입니다(경유 없음, 배율은 `speeds.sequences.cup_left_to_right.cup_ready`의 0.56/0.56).
-  `scripts/right_ready_check.py`는 왼손이 넘김 자세에 멈춰 있는 옛 순차 흐름 기준입니다(그때 0.12는 경로가 컵·왼손과 충돌, 0.20·0.25 통과).
   지금의 동시 이동 경로는 런타임 smoothed path 충돌 검사가 판정합니다.
   양팔 동시 Pilz PTP(`dual_joint` + `pipeline`/`planner`)는 2026-11-11 시험에서 `MoveIt error 99999`로 계획에
   실패해서 쓰지 않습니다. 기본 OMPL `dual_joint`는

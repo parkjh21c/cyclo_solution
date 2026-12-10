@@ -13,7 +13,7 @@ import os
 import time
 
 import numpy as np
-from wrist_cup_presence import (COLOR, DEPTH, HEIGHT, INFO, RING, WRIST, Buffer, Duration,
+from wrist_cup_presence import (DEPTH, HEIGHT, INFO, RING, WRIST, Buffer, Duration,
                                 counts, expected_depth, lookup, reader, stamp_s)
 
 BAND = (-0.020, 0.010)         # m; band around the saved rim height

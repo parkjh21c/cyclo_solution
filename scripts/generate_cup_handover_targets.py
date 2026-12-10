@@ -16,7 +16,7 @@ import sys
 
 import rclpy
 import yaml
-from cup_layout_check import CUP_HEIGHT, Checker, grasp, hand, shifted
+from cup_layout_check import CUP_HEIGHT, Checker, grasp, shifted
 
 LEFT_JOINTS = [f"arm_l_joint{i}" for i in range(1, 8)]
 RIGHT_JOINTS = [f"arm_r_joint{i}" for i in range(1, 8)]

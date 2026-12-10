@@ -36,7 +36,6 @@ class WristCupInit(Node):
         self.table_z = self.declare_parameter("table_z", 0.725).value
         self.workspace = self.declare_parameter("workspace", [0.25, 0.9, -0.1, 0.6]).value
         self.near = self.declare_parameter("depth_min_m", 0.15).value
-        # Farthest reachable cup (12-08, rim 0.35 m) reaches ~0.45 m; far - 2 cm clip rule needs < 0.48.
         self.far = self.declare_parameter("depth_max_m", 0.5).value
         # BODY uncertainty must cover the cup radius for the head-compatible checks.
         self.error = self.declare_parameter("position_error", 0.06).value
