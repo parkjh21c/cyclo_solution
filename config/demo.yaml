@@ -8,7 +8,7 @@ handover_demo:
         recover: true     # Empty: open, observe again and pick (d, l). false: only logged.
         max_retries: 2    # Recoveries before that cell is skipped.
         service: /ffw_grasp/right_wrist/check_grasp
-        empty_angle: 0.96 # rad: empty closes to 0.997-0.999, held 0.74-0.93.
+        empty_angle: 0.985 # rad: empty closes to 0.997-0.999; held 0.74-0.93, a 12 mm shallow grip 0.960-0.980 (12-10).
         min_near: 0.5     # Held 1.00, one finger folded 0.00.
         min_valid: 0.5    # Fewer depth pixels in the roi = not measured.
         timeout: 1.0      # s until UNKNOWN.
