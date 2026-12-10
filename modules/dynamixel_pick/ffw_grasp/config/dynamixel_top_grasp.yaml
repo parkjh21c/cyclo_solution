@@ -70,6 +70,30 @@
     floor_height: 0.005  # basket floor above the table the plane is fitted to
     floor_clearance: 0.013  # lowest finger corner above the floor after closing (was 0.008, +5 mm)
     close_drop: 0.009  # URDF linkage: tips go ~6 mm further closing 60 -> 25 mm, more to 22 mm
+    grip_drop: -1.0  # drop for the closed grip depth; < 0 = close_drop (not measured yet: a
+    # smaller real drop means a shallower real grip than computed)
+    # Neighbor tops under the closing fingers (2026-12-09: a standing target between lying cells;
+    # the 9 mm closing drop wedged the tips under the neighbors' tops and pushed them out)
+    neighbor_margin: 0.004  # closed lowest finger corner this far above a neighbor top; 0 = off
+    # raised over a neighbor: closed tip at least this under the top (user 12-09, was 0.008: raised
+    # grips caught only the top edge, empty-grasp releases at 0.960-0.980 rad = 3-7 mm gap)
+    min_grip_depth: 0.012
+    # no object safe: the one whose closed finger corner dips least under the margin over its
+    # neighbor top is grasped min_grip_depth deep anyway (user 12-09: no stop), at most this dip
+    # (standing between lying cells ~3.5 mm, leaning on a standing one ~13); 0 = stop instead
+    neighbor_force_max: 0.015
+    face_tol: 0.006  # band starts this far off the gripped face (known size, target points out;
+    # 3 mm let a standing target's own side in: a steady "40mm" neighbor, robot 12-09)
+    neighbor_min_points: 5
+    neighbor_percentile: 95.0
+    neighbor_floor_band: 0.008  # a band top this close above floor_height is the floor
+    neighbor_min_height: 0.0335  # lowest neighbor top: a cell lying 28.5 mm high on the floor
+    # a band unseen at that height holds a cell lying 28.5 mm high (top 33.5). A standing
+    # target always hides its own far band: 39 (34 mm high) refused every standing cell (grip
+    # 50 - 39 - 4 = 7 < 8 mm, robot 12-09). A hidden 34 mm cell there is not excluded.
+    neighbor_occluded_height: 0.0335
+    neighbor_occluded_share: 0.5
+    neighbor_occluded_tol: 0.005
     square_ratio: 1.25  # measured long / short below this: which side is long is unsure
     long_side_poses: lying  # an eroded lying top can look square: open for 46.5 mm
     hover_height: 0.10

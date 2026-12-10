@@ -6,9 +6,9 @@ import warnings
 
 from ffw_grasp.grasp_check import grasp_shares, GraspCheckParams
 from ffw_grasp.grasp_planner import (
-    add_time, basket_core, boxes_outside, ceiling_stats, fit_basket, GraspParams, in_boxes,
-    is_standing, matrix_to_quat, merge_planes, merge_targets, near_any, object_box, on_plane,
-    pick_target, plan_grasp, quat_to_matrix, rank_objects, scene_points, Target)
+    add_time, basket_core, boxes_outside, ceiling_stats, fit_basket, force_dip, GraspParams,
+    in_boxes, is_standing, matrix_to_quat, merge_planes, merge_targets, near_any, object_box,
+    on_plane, pick_target, plan_grasp, quat_to_matrix, rank_objects, scene_points, Target)
 from ffw_grasp.frame_select import select_buffered
 from ffw_grasp.overlay import draw_basket, draw_grasp
 from ffw_vision.camera_config import declare_camera_parameters, load_camera_config
@@ -113,17 +113,26 @@ def basket_summary(basket, reason, params):
             f' (known {params.basket_length * 1000:.0f}x{params.basket_width * 1000:.0f}){cut}')
 
 
+def neighbor_summary(g):
+    """Neighbor tops under each candidate's closing fingers per side; '' when the check is off."""
+    parts = [f'{c.name} [{c.neighbor_note}]' for c in g.candidates if c.neighbor_note]
+    return ' neighbors ' + '; '.join(parts) if parts else ''
+
+
 def grasp_summary(g):
     top = (f'{g.target.pose_label} top {g.length_m * 1000:.0f}x{g.width_m * 1000:.0f}mm'
            f' h {g.target.top_height * 1000:.0f}mm')
     if g.chosen is None:
-        return f'{top}: {g.reason}'
+        return f'{top}: {g.reason}{neighbor_summary(g)}'
     x, y, z = g.position
     return (f'{top} {g.chosen.name} open {g.chosen.opening * 1000:.0f}mm'
             f' tilt {math.degrees(g.chosen.tilt):.0f}deg'
             + (f' roll {math.degrees(g.chosen.roll):+.0f}deg' if g.chosen.roll else '')
             + f' grasp ({x:.3f}, {y:.3f}, {z:.3f}) tip z {g.tip[2]:.3f} hover z {g.hover[2]:.3f}'
-            f' wrist turn {math.degrees(g.wrist_turn):+.0f}deg table z {g.table_z:.3f}')
+            f' wrist turn {math.degrees(g.wrist_turn):+.0f}deg table z {g.table_z:.3f}'
+            + (f' FORCED over a neighbor, dip {g.chosen.intrusion * 1000:.1f}mm'
+               if g.chosen.forced else '')
+            + neighbor_summary(g))
 
 
 def bias_summary(p):
@@ -138,7 +147,8 @@ def overlay_text(g):
     return (f'{g.target.pose_label} {g.chosen.name} open {g.chosen.opening * 1000:.0f}mm'
             f' tilt {math.degrees(g.chosen.tilt):.0f}'
             + (f' roll {math.degrees(g.chosen.roll):+.0f}' if g.chosen.roll else '')
-            + f' turn {math.degrees(g.wrist_turn):+.0f}deg')
+            + f' turn {math.degrees(g.wrist_turn):+.0f}deg'
+            + (' forced' if g.chosen.forced else ''))
 
 
 PLAN_STEPS = ('object', 'depth', 'basket', 'grasp', 'publish')  # plan_object, publish_object
@@ -436,7 +446,7 @@ class GraspPlannerNode(Node):
                        for targets, _ in ranked)
         then = 'rightmost' if self.order == 'right_first' else 'highest score'
         order = f'standing first, then {then}' if self.standing_first else then
-        reasons, failed, skipped = [], None, 0
+        reasons, failed, skipped, pushable = [], None, 0, []
         for n, (targets, which) in enumerate(ranked, 1):
             try:
                 result = self.plan_object(targets, [used[i] for i in which], info, len(frames))
@@ -450,17 +460,35 @@ class GraspPlannerNode(Node):
             if grasp.chosen is None:
                 reasons.append(f'#{n} {grasp_summary(grasp)}')
                 failed = failed or result
+                dip = force_dip(grasp, self.params)
+                if dip is not None:
+                    pushable.append((dip, n, targets, which))
                 continue
-            start = time.perf_counter()
-            self.publish_object(*result)
-            add_time(self.timings, 'publish', start)
-            self.publish_scene_objects(ranked, frames, result, n)
-            self.last_xy = result[-1]
+            self.publish_chosen(ranked, frames, result, n)
             others = (f' (object {n} of {len(ranked)}, {order}, {standing} of {seen} standing; '
                       + '; '.join(reasons) + ')' if n > 1
                       else f' ({order} of {seen} objects, {standing} standing)' if seen > 1
                       else '')
             return f'{result[1]}{others}; {len(grasp.options)} options'
+        # no object has a safe grasp (user 2026-12-09: then the one that dips least over its
+        # neighbor, min_grip_depth deep, instead of stopping); stable sort keeps the rank order
+        for dip, n, targets, which in sorted(pushable, key=lambda e: e[0]):
+            try:
+                result = self.plan_object(targets, [used[i] for i in which], info, len(frames),
+                                          force=True)
+            except PlanFailure:
+                raise
+            except ValueError as error:
+                reasons.append(f'#{n} forced: {error}')
+                continue
+            grasp = result[0]
+            if grasp.chosen is None:
+                reasons.append(f'#{n} forced: {grasp.reason}')
+                continue
+            self.publish_chosen(ranked, frames, result, n)
+            return (f'{result[1]} (object {n} of {len(ranked)} forced, none safe, least dip'
+                    f' first of {len(pushable)}; ' + '; '.join(reasons)
+                    + f'); {len(grasp.options)} options')
         if failed is not None:
             start = time.perf_counter()
             self.publish_object(*failed)  # the scene and the image of the best object tried
@@ -469,6 +497,13 @@ class GraspPlannerNode(Node):
         raise PlanFailure('skipped' if skipped == len(ranked) else 'objects',
                           f'{len(ranked)} objects, none graspable: '
                           + '; '.join(reasons))
+
+    def publish_chosen(self, ranked, frames, result, n):
+        start = time.perf_counter()
+        self.publish_object(*result)
+        add_time(self.timings, 'publish', start)
+        self.publish_scene_objects(ranked, frames, result, n)
+        self.last_xy = result[-1]
 
     def base_y(self, targets, used, info):
         """Base y of an object's top center for ordering only: median pixel and top height on
@@ -482,10 +517,10 @@ class GraspPlannerNode(Node):
                        plane[1], float(np.median([t.top_height for t in targets])))
         return float((rotation @ top + translation)[1])
 
-    def plan_object(self, targets, used, info, total):
+    def plan_object(self, targets, used, info, total, force=False):
         """Grasp of one object over its frames: (grasp, summary, basket, plane, rotation,
         translation, stamp, color, base x, y). ValueError = this object only; PlanFailure =
-        the view (no other object would do better)."""
+        the view (no other object would do better). force: plan_grasp's."""
         start = time.perf_counter()
         planes = [frame[0].support_plane for frame in used]
         target, kept = merge_targets(targets, self.max_center_jitter_px, self.min_frames,
@@ -532,7 +567,7 @@ class GraspPlannerNode(Node):
         grasp = plan_grasp(target, plane, depth, info.k, info.d, self.rays_for(info),
                            rotation, translation, ee_rotation[:, 1], self.params,
                            [targets[i] for i in kept], basket, self.grasp_timings,
-                           self.check_timings)
+                           self.check_timings, force)
         add_time(self.timings, 'grasp', start)
         self.depth_of[id(grasp)] = depth
         summary = (f'{grasp_summary(grasp)} frames {len(kept)}/{total};'

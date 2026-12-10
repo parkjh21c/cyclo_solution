@@ -36,6 +36,23 @@ class GraspParams:
     floor_height: float = 0.0  # where objects rest, above the support plane (e.g. basket floor)
     floor_clearance: float = 0.012  # lowest finger point above the floor after closing
     close_drop: float = 0.0  # fingertips move this far down their axis while closing
+    grip_drop: float = -1.0  # ... for the closed grip depth (smaller = safer); < 0 = close_drop
+    # Neighbor tops under the closing fingers (2026-12-09: a standing target between lying cells;
+    # the closing drop wedged the fingertips under the neighbors' tops and pushed them out)
+    neighbor_margin: float = 0.0  # m: closed lowest finger corner above a neighbor top; 0 = off
+    min_grip_depth: float = 0.0  # m: raised over a neighbor, the closed tip stays this deep
+    neighbor_force_max: float = 0.0  # m: a force plan (no object had a safe grasp) closes over
+    # a neighbor anyway, min_grip_depth deep, when the closed lowest finger corner dips at most
+    # this far under neighbor_margin above its top (intrusion); 0 = off
+    face_tol: float = 0.003  # m: the band starts this far off the gripped face (known size)
+    neighbor_min_points: int = 5  # band points needed; the top has at least this many above it
+    neighbor_percentile: float = 95.0  # neighbor top = this percentile of the band heights
+    neighbor_floor_band: float = 0.008  # m above floor_height: a lower top is the floor
+    neighbor_min_height: float = 0.0  # m: lowest neighbor top possible; the band is checked
+    # seen at this height
+    neighbor_occluded_height: float = 0.0  # m: an unseen band holds a neighbor this high; 0 = off
+    neighbor_occluded_share: float = 0.5  # band samples unseen at least this share = unseen
+    neighbor_occluded_tol: float = 0.005  # m: measured depth this much nearer = hidden
     square_ratio: float = 1.25  # measured long / short below this: which side is long is unsure
     long_side_poses: str = ''  # comma list: when unsure, open these poses for known_long
     hover_height: float = 0.10  # hover pose above the grasp pose
@@ -119,9 +136,13 @@ class Candidate:
     free_tilts: tuple = ()  # every unblocked tilt, largest first
     roll: float = 0.0  # rad about the across axis; + = the +close_axis fingertip is higher
     free_rolls: tuple = ()  # unblocked (tilt, roll) when no upright tilt is free
-    narrow: tuple = ()  # (opening, free tilts) at backup_clearances, widest first
+    narrow: tuple = ()  # (opening, free tilts, neighbor) at backup_clearances, widest first
     backup: bool = False  # narrowed from its normal opening
     block_points: np.ndarray = None  # camera frame points in the more blocked finger (drawing)
+    neighbor: float = 0.0  # neighbor top under the closing fingers at this opening (0 = none)
+    neighbor_note: str = ''  # per finger side: top mm, unseen share (log)
+    forced: bool = False  # force plan: closes over the neighbor min_grip_depth deep
+    intrusion: float = 0.0  # forced: least dip under neighbor_margin over its free tilts (m)
 
 
 @dataclass(frozen=True)
@@ -552,12 +573,119 @@ def roll_tip_height(top_height, tilt, roll, opening, params):
     return min(max(top_height - params.grasp_depth, low), high)
 
 
-def tip_height_for(top_height, tilt, params):
-    """Fingertip center height: grasp_depth under the top, but the lowest finger corner
-    (tilted end face, then the drop while closing) stays floor_clearance above the floor."""
-    lowest = (params.floor_height + params.floor_clearance
-              + params.finger_width / 2 * math.sin(tilt) + params.close_drop * math.cos(tilt))
+def tip_height_for(top_height, tilt, params, neighbor=0.0):
+    """Fingertip center height (open): grasp_depth under the top, but the lowest finger corner
+    (tilted end face, then the drop while closing) stays floor_clearance above the floor and,
+    with a neighbor top under the closing fingers (neighbor_height, > 0), neighbor_margin
+    above that."""
+    corner = params.finger_width / 2 * math.sin(tilt) + params.close_drop * math.cos(tilt)
+    lowest = params.floor_height + params.floor_clearance + corner
+    if neighbor > 0:
+        lowest = max(lowest, neighbor + params.neighbor_margin + corner)
     return max(top_height - params.grasp_depth, lowest)
+
+
+def grip_depth(top_height, tip_height, tilt, params):
+    """Closed fingertip center under the top face: the tips drop grip_drop while closing."""
+    drop = params.close_drop if params.grip_drop < 0 else params.grip_drop
+    return top_height - (tip_height - drop * math.cos(tilt))
+
+
+def forced_tip_height(top_height, tilt, params):
+    """Fingertip center (open) of a grasp closing over a neighbor anyway (force): as shallow as
+    allowed, the closed tip min_grip_depth under the top; the floor rule stays."""
+    drop = params.close_drop if params.grip_drop < 0 else params.grip_drop
+    return max(top_height - params.min_grip_depth + drop * math.cos(tilt),
+               tip_height_for(top_height, tilt, params))
+
+
+def intrusion(top_height, tilt, neighbor, params):
+    """How far a forced grasp's closed lowest finger corner dips under neighbor_margin above the
+    neighbor top (m, > 0 = toward or into it); least upright."""
+    corner = params.finger_width / 2 * math.sin(tilt) + params.close_drop * math.cos(tilt)
+    return neighbor + params.neighbor_margin + corner - forced_tip_height(top_height, tilt, params)
+
+
+def force_dip(grasp, params):
+    """Least intrusion a force plan of a failed grasp could take (upright, before its finger
+    checks), or None: off, or no candidate refused only for its grip over a neighbor."""
+    if params.neighbor_force_max <= 0 or params.min_grip_depth <= 0:
+        return None
+    dips = [intrusion(grasp.target.top_height, 0.0, c.neighbor, params)
+            for c in grasp.candidates if c.reason.startswith('neighbor')]
+    dips = [d for d in dips if d <= params.neighbor_force_max + 1e-9]
+    return min(dips) if dips else None
+
+
+def neighbor_height(points, heights, center, close_axis, normal, grip, opening, top_height,
+                    params, depth=None, k=None, d=None):
+    """(height, note): the highest neighbor top under the closing fingers; 0 = none or off.
+
+    Per finger, the band it sweeps while closing on the plane: along close_axis from face_tol
+    off the gripped face (grip / 2, the known size: the target's own side points stay out) to
+    the open fingertip's outer face, across as wide as the finger root. Its top is the
+    neighbor_percentile height of the band points, at most the neighbor_min_points-th highest
+    (a few stray points do not count); the floor is none. With neighbor_occluded_height and the
+    depth image, a band mostly unseen at neighbor_min_height (unseen_share) holds a neighbor
+    neighbor_occluded_height high.
+    """
+    if params.neighbor_margin <= 0:
+        return 0.0, ''
+    across_axis = np.cross(normal, close_axis)
+    rel = points - center
+    along, across = rel @ close_axis, np.abs(rel @ across_axis)
+    inner = grip / 2 + params.face_tol
+    outer = opening / 2 + params.finger_tip
+    half = max(params.finger_width, params.finger_width_root) / 2
+    floor = params.floor_height + params.neighbor_floor_band
+    tops, notes = [], []
+    for side, name in ((1, '+'), (-1, '-')):
+        out = side * along
+        h = heights[(out >= inner) & (out <= outer) & (across <= half)]
+        top = 0.0
+        if len(h) >= params.neighbor_min_points:
+            top = min(float(np.percentile(h, params.neighbor_percentile)),
+                      float(np.sort(h)[-params.neighbor_min_points]))
+            if top <= floor:
+                top = 0.0
+        note = f'{name} {top * 1000:.0f}mm'
+        if params.neighbor_occluded_height > 0 and depth is not None:
+            share = unseen_share(center, close_axis, normal, side, inner, outer, half,
+                                 max(params.neighbor_min_height, floor), top_height, params,
+                                 depth, k, d)
+            note += f' unseen {share:.2f}'
+            if share >= params.neighbor_occluded_share:
+                top = max(top, params.neighbor_occluded_height)
+                note += f' -> {top * 1000:.0f}mm'
+        tops.append(top)
+        notes.append(note)
+    return max(tops), ', '.join(notes)
+
+
+def unseen_share(center, close_axis, normal, side, inner, outer, half, height, top_height, params,
+                 depth, k, d, step=0.002):
+    """Share of a finger band (neighbor_height) the camera cannot see at height above the plane:
+    sample points on a step grid, unseen when their pixel has no depth or is off the image, or
+    when the measured surface is neighbor_occluded_tol nearer and outside the band (the target
+    or another object hides it; a surface inside the band is a neighbor top, already counted)."""
+    across_axis = np.cross(normal, close_axis)
+    aa, cc = np.meshgrid(np.arange(inner, outer + 1e-9, step),
+                         np.arange(-half, half + 1e-9, step))
+    samples = (center + normal * (height - top_height)
+               + np.outer(side * aa.ravel(), close_axis) + np.outer(cc.ravel(), across_axis))
+    pixels = np.round(np.asarray(project(samples, k, d), np.float64).reshape(-1, 2)).astype(int)
+    rows, cols = depth.shape
+    inside = ((pixels[:, 0] >= 0) & (pixels[:, 0] < cols)
+              & (pixels[:, 1] >= 0) & (pixels[:, 1] < rows))
+    measured = np.full(len(samples), np.nan)
+    measured[inside] = depth[pixels[inside, 1], pixels[inside, 0]]
+    z = samples[:, 2]
+    with np.errstate(invalid='ignore'):
+        seen = measured >= z - params.neighbor_occluded_tol
+        hit = samples * (measured / z)[:, None] - center  # the surface the pixel sees
+        out = side * (hit @ close_axis)
+        seen |= (out >= inner) & (out <= outer) & (np.abs(hit @ across_axis) <= half)
+    return 1.0 - float(seen.mean())
 
 
 def wall_points(points, heights, basket, normal, params):
@@ -632,9 +760,14 @@ def ceiling_stats(heights, inside, min_height, percentile):
 
 
 def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, params,
-               samples=None, basket=None, timings=None, checks=None):
+               samples=None, basket=None, timings=None, checks=None, force=False):
     """Grasp from above: end effector y along the closing axis (horizontal), z up the fingers,
     vertical or tilted about y up to max_tilt_deg.
+
+    force: a tilt refused only for its grip over a neighbor (min_grip_depth) closes over it
+    anyway at forced_tip_height when its intrusion stays within neighbor_force_max (for the
+    case no object had a safe grasp; user 2026-12-09); used only when a candidate has no
+    other free tilt.
 
     plane: (n, d) in the camera frame, n up. depth: m, NaN invalid. rays: pixel_rays of the image.
     rotation, translation: camera frame -> base frame. ee_y: current end effector y in the base.
@@ -699,34 +832,56 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
         tilts = sorted({max(top - i * step, 0.0) for i in range(int(top / step) + 1)} | {0.0},
                        reverse=True)
 
-        def scan(width):
+        def scan(width, force=False):
             # every tilt is checked: the motion side may need a smaller one
+            # a neighbor top under the closing fingers raises the tip (shallower grip)
+            nb, note = neighbor_height(finger_points, finger_heights, center, close_axis, normal,
+                                       grip, width, target.top_height, params, depth, k, d)
             free, first, last = [], None, None
+            pushed, pushed_first = {}, None  # force: tilt -> intrusion, closing over nb anyway
             for tilt in tilts:
-                cand_tip = tip_height_for(target.top_height, tilt, params)
+                cand_tip = tip_height_for(target.top_height, tilt, params, nb)
+                shallow = nb > 0 and (grip_depth(target.top_height, cand_tip, tilt, params)
+                                      < params.min_grip_depth - 1e-9)
+                dip = None
+                if shallow and force:
+                    dip = intrusion(target.top_height, tilt, nb, params)
+                    tip = forced_tip_height(target.top_height, tilt, params)
+                    if (dip <= params.neighbor_force_max + 1e-9
+                            and grip_depth(target.top_height, tip, tilt, params)
+                            >= params.min_grip_depth - 1e-9):
+                        cand_tip, shallow = tip, False
+                    else:
+                        dip = None
                 blocked = finger_blocks(finger_points, finger_heights, center, close_axis,
                                         normal, width, cand_tip, params, lean_cam, tilt, checks)
                 z_cam = math.cos(tilt) * normal + math.sin(tilt) * lean_cam
                 tip_point = center - normal * (target.top_height - cand_tip)
                 body = body_blocks(points, tip_point, np.cross(y_cam, z_cam), y_cam, z_cam,
                                    params, checks)
-                last = (tilt, cand_tip, blocked, body)
-                if max(blocked, body) < params.obstacle_points:
-                    free.append(tilt)
-                    first = first or last
-            return free, first, last
-        free, first, last = scan(opening)
+                last = (tilt, cand_tip, blocked, body, shallow)
+                if max(blocked, body) < params.obstacle_points and not shallow:
+                    if dip is None:
+                        free.append(tilt)
+                        first = first or last
+                    else:
+                        pushed[tilt] = dip
+                        pushed_first = pushed_first or last
+            if not free and pushed:  # forced only when nothing else is free
+                return list(pushed), pushed_first, last, nb, note, min(pushed.values())
+            return free, first, last, nb, note, None
+        free, first, last, neighbor, neighbor_note, dip = scan(opening, force)
         # the candidate is shown at its largest free tilt
-        tilt, cand_tip, blocked, body = first or last
+        tilt, cand_tip, blocked, body, shallow = first or last
         start = add_time(timings, 'upright', start)
         narrow = []
         for gap in sorted(params.backup_clearances, reverse=True):
             narrow_open = min(params.max_open, grip + 2 * gap)  # not width: that is the top face
             if gap < params.min_clearance or narrow_open >= opening:
                 continue
-            free_n = scan(narrow_open)[0]
+            free_n, _, _, nb_n, _, _ = scan(narrow_open)
             if free_n:
-                narrow.append((narrow_open, tuple(free_n)))
+                narrow.append((narrow_open, tuple(free_n), nb_n))
         start = add_time(timings, 'narrow', start)
         where, shown = '', None
         if first is None and blocked >= params.obstacle_points:
@@ -738,13 +893,18 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
         reason = ('too wide' if grip + 2 * params.min_clearance > params.max_open
                   else f'blocked {blocked}{where}' if blocked >= params.obstacle_points
                   else f'body blocked {body}' if body >= params.obstacle_points
+                  else (f'neighbor {neighbor * 1000:.0f}mm: grip'
+                        f' {grip_depth(target.top_height, cand_tip, tilt, params) * 1000:.1f}'
+                        f' < {params.min_grip_depth * 1000:.0f}mm') if shallow
                   else '')
         z_axis = math.cos(tilt) * UP + math.sin(tilt) * lean
         candidates.append(Candidate(name, close_axis, grip, opening, max(blocked, body),
                                     reason,
                                     y, turn, tilt, z_axis, lean_cam, lean, cand_tip,
                                     tuple(free), narrow=tuple(narrow) if reason != 'too wide'
-                                    else (), block_points=shown))
+                                    else (), block_points=shown, neighbor=neighbor,
+                                    neighbor_note=neighbor_note, forced=dip is not None,
+                                    intrusion=dip or 0.0))
         start = add_time(timings, 'upright', start)
     usable = [c for c in candidates if not c.reason]
     if not usable and any(c.narrow for c in candidates):
@@ -776,8 +936,13 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
             add_time(checks, 'backup_rolls', lap)
             backups += [(c, t, r) for t, r in found]
     start = add_time(timings, 'backup', start)
-    # least wrist turn (user 2026-10-29): it also leans best, so the arm moves least
-    chosen = min(usable, key=lambda c: abs(c.wrist_turn)) if usable else None
+
+    # closing away from neighbors first (user 2026-12-09: not toward a cell when another way is
+    # free), forced ones by least intrusion, then least wrist turn (user 2026-10-29): it also
+    # leans best, so the arm moves least
+    def preference(c):
+        return (c.neighbor > 0, c.intrusion, abs(c.wrist_turn))
+    chosen = min(usable, key=preference) if usable else None
 
     def to_base(p):
         return rotation @ p + translation
@@ -790,12 +955,16 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
         return grasp
     bias = np.array([params.camera_x_bias, params.camera_y_bias, params.camera_z_bias])
 
-    def option(c, tilt, roll=0.0, width=None, backup=False):
+    def option(c, tilt, roll=0.0, width=None, backup=False, neighbor=None):
         # roll is about close_axis (camera); the base y may point the other way
         base_roll = roll if c.y_axis @ (rotation @ c.close_axis) > 0 else -roll
         x_axis, y_axis, z_axis = rolled_frame(UP, c.lean_base, c.y_axis, tilt, base_roll)
+        # the same tip height the checks used (raised over a neighbor at this opening)
         height = (roll_tip_height(target.top_height, tilt, roll, c.opening, params) if roll
-                  else tip_height_for(target.top_height, tilt, params))
+                  else forced_tip_height(target.top_height, tilt, params)
+                  if c.forced and width is None
+                  else tip_height_for(target.top_height, tilt, params,
+                                      c.neighbor if neighbor is None else neighbor))
         tip = to_base(center - normal * (target.top_height - height)) - bias
         # end effector up the finger axis; hover backs off along the same axis
         position = tip + z_axis * params.tip_below_end_effector - UP * params.arm_z_bias
@@ -803,10 +972,13 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
                            np.column_stack((x_axis, y_axis, z_axis)),
                            position + z_axis * params.hover_height, base_roll,
                            backup or c.backup or bool(roll))
-    by_turn = sorted(candidates, key=lambda c: abs(c.wrist_turn))
-    options = [option(c, t) for c in by_turn if not c.reason for t in c.free_tilts]
-    options += [option(c, t, width=w, backup=True) for c in by_turn for w, f in c.narrow
-                for t in f]
+    by_turn = sorted(candidates, key=preference)
+    # toward a neighbor (or an unseen band) = backup: ffw_pick tries those only when no normal
+    # option has a path (it orders normal ones by its own turn)
+    options = [option(c, t, backup=c.neighbor > 0) for c in by_turn if not c.reason
+               for t in c.free_tilts]
+    options += [option(c, t, width=w, backup=True, neighbor=nb) for c in by_turn
+                for w, f, nb in c.narrow for t in f]
     options += [option(c, t, r) for c in by_turn if not c.reason for t, r in c.free_rolls]
     options += [option(c, t, r) for c, t, r in backups]
     add_time(timings, 'options', start)
@@ -818,11 +990,12 @@ def plan_grasp(target, plane, depth, k, d, rays, rotation, translation, ee_y, pa
 
 def narrowed(c, top_height, params):
     """c at its widest free narrow opening (backup), the rest kept in narrow."""
-    width, free = c.narrow[0]
+    width, free, neighbor = c.narrow[0]
     tilt = free[0]
     return replace(c, opening=width, reason='', tilt=tilt, free_tilts=free, narrow=c.narrow[1:],
                    backup=True, z_axis=math.cos(tilt) * UP + math.sin(tilt) * c.lean_base,
-                   tip_height=tip_height_for(top_height, tilt, params), block_points=None)
+                   tip_height=tip_height_for(top_height, tilt, params, neighbor),
+                   block_points=None, neighbor=neighbor)
 
 
 def roll_grid(c, points, center, normal, top_height, params, finger_points=None, timings=None):
@@ -849,6 +1022,10 @@ def roll_grid(c, points, center, normal, top_height, params, finger_points=None,
         height = roll_tip_height(top_height, tilt, signed, c.opening, params)
         if height is None:
             return None
+        if c.neighbor > 0:  # the lower fingertip closes over the neighbor as an upright one
+            rise = c.opening / 2 * math.sin(abs(signed)) * math.cos(tilt)
+            if height - rise < tip_height_for(0.0, tilt, params, c.neighbor) - 1e-9:
+                return None
         x, y, z = rolled_frame(normal, c.lean, c.close_axis, tilt, signed)
         tip = center - normal * (top_height - height)
         return max(rolled_blocks(near_f, tip, x, y, z, c.opening, params, timings),

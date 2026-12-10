@@ -6,9 +6,10 @@ import unittest
 import cv2
 from ffw_grasp.grasp_planner import (
     add_time, away_roll_sign, backup_rolls, Basket, basket_core, boxes_outside, ceiling_stats,
-    finger_blocks, fit_basket, GraspParams, in_boxes, is_standing, matrix_to_quat, merge_planes,
-    merge_targets, near_any, object_box, pick_object, pick_target, plan_grasp, quat_to_matrix,
-    rank_objects, scene_points, Target, top_face, UP, veil_pixels)
+    finger_blocks, fit_basket, force_dip, forced_tip_height, grip_depth, GraspParams, in_boxes,
+    is_standing, matrix_to_quat, merge_planes, merge_targets, near_any, neighbor_height,
+    object_box, pick_object, pick_target, plan_grasp, quat_to_matrix, rank_objects, scene_points,
+    Target, tip_height_for, top_face, UP, unseen_share, veil_pixels)
 from ffw_vision.blob_detector import normalize_angle
 from ffw_vision.seg_detector import pixel_rays, project
 import numpy as np
@@ -62,6 +63,22 @@ class Scene:
                   & (np.abs(rel @ np.cross(self.n, axis)) <= width / 2))
         self.depth[inside] = z[inside]
 
+    def solid_box(self, x, y, length, width, deg, height):
+        """Depth of a whole box (top and sides) where it is nearer than the scene so far."""
+        center = self.point(x, y, height / 2)
+        near = np.full(self.depth.shape, -np.inf)
+        far = np.full(self.depth.shape, np.inf)
+        for axis, half in ((self.direction(deg), length / 2),
+                           (np.cross(self.n, self.direction(deg)), width / 2),
+                           (self.n, height / 2)):
+            rate = self.rays3 @ axis  # along axis per meter of depth
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t1, t2 = (center @ axis - half) / rate, (center @ axis + half) / rate
+            near = np.maximum(near, np.minimum(t1, t2))
+            far = np.minimum(far, np.maximum(t1, t2))
+        hit = (near <= far) & (near > 0)
+        self.depth[hit] = np.minimum(self.depth[hit], near[hit]).astype(np.float32)
+
     def target(self, x, y, length, width, deg, height, period=math.pi, pose='lying'):
         """Observation as Vision makes it: projected center and spans between side ends."""
         center = self.point(x, y, height)
@@ -74,9 +91,10 @@ class Scene:
         return Target(u, v, np.hypot(*(tip - tail)), np.hypot(*(side - other)),
                       angle, period, pose, height, 0.8)
 
-    def plan(self, target, ee_y=(0.0, 1.0, 0.0), params=PARAMS, samples=None):
+    def plan(self, target, ee_y=(0.0, 1.0, 0.0), params=PARAMS, samples=None, force=False):
         return plan_grasp(target, (self.n, self.plane_d), self.depth, K, self.d, self.rays,
-                          self.rotation, self.translation, np.array(ee_y), params, samples)
+                          self.rotation, self.translation, np.array(ee_y), params, samples,
+                          force=force)
 
     def to_base(self, p):
         return self.rotation @ p + self.translation
@@ -805,6 +823,202 @@ class TestRoll(unittest.TestCase):
         self.assertEqual(away_roll_sign(0.1 * x, x, n, basket, BASKET), 1)
         self.assertEqual(away_roll_sign(-0.1 * x, x, n, basket, BASKET), -1)
         self.assertEqual(away_roll_sign(0.1 * x, x, n, None, BASKET), 0)
+
+
+NEIGHBOR = replace(PARAMS, finger_tip=0.005, finger_thick=0.020, taper_height=0.030,
+                   finger_max=0.025, finger_width=0.015, finger_width_root=0.025,
+                   finger_length=0.100, known_short=0.034, known_long=0.0465, grasp_depth=0.010,
+                   floor_clearance=0.013, close_drop=0.009, max_tilt_deg=40.0,
+                   neighbor_margin=0.004, min_grip_depth=0.008)
+STAND = (0.02, 0.01, 0.034, 0.0285, 0.0, 0.0465)  # 34 along base x: A closes along base y
+
+
+class TestNeighbor(unittest.TestCase):
+    """A standing cell between two cells lying against its 28.5 mm sides (12-09 robot scene):
+    the closing drop must not take the fingertips under the neighbors' tops."""
+
+    def scene(self, neighbor_height=None):
+        scene = Scene()
+        x, y = STAND[:2]
+        if neighbor_height:
+            for side in (1, -1):  # 46.5 along x, 34 wide, touching the target
+                scene.solid_box(x, y + side * (0.01425 + 0.017), 0.0465, 0.034, 0.0,
+                                neighbor_height)
+        scene.solid_box(*STAND)
+        return scene, scene.target(*STAND, period=math.pi / 2, pose='standing')
+
+    def closed_corner(self, c, params=NEIGHBOR):
+        return (c.tip_height - params.finger_width / 2 * math.sin(c.tilt)
+                - params.close_drop * math.cos(c.tilt))
+
+    def test_free_standing_cell_is_unchanged(self):
+        # its own side faces (the closing sweep counted them, 12-09) are no neighbor
+        scene, target = self.scene()
+        on = scene.plan(target, params=NEIGHBOR)
+        off = scene.plan(target, params=replace(NEIGHBOR, neighbor_margin=0.0))
+        self.assertTrue(all(c.neighbor == 0.0 for c in on.candidates))
+        self.assertEqual([(o.name, o.tilt, o.opening) for o in on.options],
+                         [(o.name, o.tilt, o.opening) for o in off.options])
+        np.testing.assert_allclose(on.position, off.position, atol=1e-12)
+        self.assertTrue(all(c.neighbor_note for c in on.candidates))
+        self.assertFalse(any(c.neighbor_note for c in off.candidates))
+
+    def test_lying_neighbors_raise_the_tip_over_their_tops(self):
+        scene, target = self.scene(0.0285)
+        off = scene.plan(target, params=replace(NEIGHBOR, neighbor_margin=0.0))
+        self.assertEqual((off.chosen.name, round(math.degrees(off.chosen.tilt))), ('A', 40))
+        self.assertLess(self.closed_corner(off.chosen), 0.0285)  # the 12-09 wedge
+        g = scene.plan(target, params=NEIGHBOR)
+        c = g.candidates[0]  # A, toward the neighbors (B is chosen: test_closes_away_...)
+        self.assertEqual((c.name, round(math.degrees(c.tilt)), c.reason), ('A', 40, ''))
+        self.assertAlmostEqual(c.neighbor, 0.0285, delta=0.001)
+        self.assertAlmostEqual(c.tip_height, tip_height_for(0.0465, c.tilt, NEIGHBOR, c.neighbor))
+        self.assertGreaterEqual(self.closed_corner(c), c.neighbor + 0.004 - 1e-9)
+        depth = grip_depth(0.0465, c.tip_height, c.tilt, NEIGHBOR)
+        self.assertAlmostEqual(depth, 0.0092, delta=0.0011)  # 9.2 mm at 40 deg
+        self.assertEqual(g.candidates[1].neighbor, 0.0)  # B closes along x: no neighbor there
+        for o in g.options:  # every A option is raised as checked
+            if o.name == 'A':
+                self.assertAlmostEqual(o.tip[2] - TABLE_Z, tip_height_for(
+                    0.0465, o.tilt, NEIGHBOR, c.neighbor), delta=0.001)
+
+    def test_higher_neighbors_leave_only_the_upright_grasp(self):
+        # 34 mm high: tilted grips stay under 8 mm deep, upright 8.5 mm
+        scene, target = self.scene(0.034)
+        g = scene.plan(target, params=NEIGHBOR)
+        a = g.candidates[0]
+        self.assertEqual(a.free_tilts, (0.0,))
+        self.assertAlmostEqual(grip_depth(0.0465, a.tip_height, 0.0, NEIGHBOR), 0.0085,
+                               delta=0.0011)
+        self.assertEqual({round(math.degrees(o.tilt)) for o in g.options if o.name == 'A'}, {0})
+        # deeper grips needed: A is refused with the reason, B (no neighbor) is chosen
+        g = scene.plan(target, params=replace(NEIGHBOR, min_grip_depth=0.010))
+        self.assertTrue(g.candidates[0].reason.startswith('neighbor 34mm: grip'))
+        self.assertEqual(g.chosen.name, 'B')
+
+    def test_closes_away_from_the_neighbors(self):
+        # A (no wrist turn) closes toward the lying cells, B along x is free: B first, A options
+        # stay as backups after every B option (ffw_pick tries backups only when B has no path)
+        scene, target = self.scene(0.0285)
+        g = scene.plan(target, params=NEIGHBOR)
+        a, b = g.candidates
+        self.assertGreater(abs(b.wrist_turn), abs(a.wrist_turn))
+        self.assertIs(g.chosen, b)
+        self.assertEqual(g.options[0].name, 'B')
+        np.testing.assert_allclose(g.position, g.options[0].position)
+        names = [o.name for o in g.options]
+        self.assertEqual(names, sorted(names, key=lambda n: n != 'B'))
+        self.assertTrue(all(o.backup == (o.name == 'A') for o in g.options))
+        # no neighbor anywhere: least wrist turn as before, nothing marked backup
+        scene, target = self.scene()
+        g = scene.plan(target, params=NEIGHBOR)
+        self.assertEqual(g.chosen.name, 'A')
+        self.assertFalse(any(o.backup for o in g.options))
+
+    def test_lone_standing_cell_closes_along_its_seen_bands(self):
+        # robot 12-09: its own far band is always hidden; assumed as high as a lying cell, every
+        # standing cell was refused. Assumed 28.5 mm (yaml 33.5 on the 5 mm floor) the hidden
+        # side stays usable as a backup and the seen side is chosen at the normal height.
+        scene, target = self.scene()
+        params = replace(NEIGHBOR, face_tol=0.006, neighbor_min_height=0.0285,
+                         neighbor_occluded_height=0.0285)
+        g = scene.plan(target, params=params)
+        a, b = g.candidates  # A closes along y (seen), B along x (its far band is hidden)
+        self.assertEqual(a.neighbor, 0.0)
+        self.assertEqual(b.neighbor, 0.0285)
+        self.assertIn('-> 28mm', b.neighbor_note)
+        self.assertEqual(b.reason, '')  # raised, 14 mm deep upright
+        self.assertIs(g.chosen, a)
+        off = scene.plan(target, params=replace(params, neighbor_margin=0.0))
+        np.testing.assert_allclose(g.position, off.position, atol=1e-12)
+        self.assertTrue(all(o.backup == (o.name == 'B') for o in g.options))
+
+    def test_band_hidden_behind_the_target_counts_as_a_neighbor(self):
+        # the camera looks from +a: the -a band at a lying neighbor's height is behind the cell
+        scene, target = self.scene()
+        x, y, _, _, _, top = STAND
+        params = replace(NEIGHBOR, neighbor_min_height=0.0285, neighbor_occluded_height=0.034)
+        center, a = scene.point(x, y, top), scene.direction(0.0)
+        shares = [unseen_share(center, a, scene.n, side, 0.020, 0.034, 0.0125, 0.0285, top,
+                               params, scene.depth, K, scene.d) for side in (1, -1)]
+        self.assertLess(shares[0], 0.2)
+        self.assertGreater(shares[1], 0.5)
+        points, heights = scene_points(scene.depth, scene.rays, scene.n, scene.plane_d, params)
+        height, note = neighbor_height(points, heights, center, a, scene.n, 0.034, 0.058, top,
+                                       params, scene.depth, K, scene.d)
+        self.assertEqual(height, 0.034)
+        self.assertIn('-> 34mm', note)
+        height, _ = neighbor_height(points, heights, center, a, scene.n, 0.034, 0.058, top,
+                                    replace(params, neighbor_occluded_height=0.0))
+        self.assertEqual(height, 0.0)
+
+    def test_neighbor_tops_in_the_band_are_seen(self):
+        # checked at the lowest neighbor top: a neighbor there is seen (and counted by its points)
+        scene, target = self.scene(0.0285)
+        x, y, _, _, _, top = STAND
+        center, b = scene.point(x, y, top), scene.direction(90.0)
+        for side in (1, -1):
+            self.assertLess(unseen_share(center, b, scene.n, side, 0.020, 0.034, 0.0125, 0.0285,
+                                         top, NEIGHBOR, scene.depth, K, scene.d), 0.2)
+
+    def test_force_closes_over_the_neighbor_with_the_least_dip(self):
+        # boxed in by cells: 36 mm high on the A sides (y), 34 on the B sides (x); 12 mm grip
+        scene = Scene()
+        x, y = STAND[:2]
+        for side in (1, -1):
+            scene.solid_box(x, y + side * (0.01425 + 0.017), 0.0465, 0.034, 0.0, 0.036)
+            scene.solid_box(x + side * (0.017 + 0.01425), y, 0.0285, 0.034, 0.0, 0.034)
+        scene.solid_box(*STAND)
+        target = scene.target(*STAND, period=math.pi / 2, pose='standing')
+        params = replace(NEIGHBOR, min_grip_depth=0.012, neighbor_force_max=0.015)
+        g = scene.plan(target, params=params)
+        self.assertIsNone(g.chosen)
+        a, b = g.candidates
+        self.assertTrue(a.reason.startswith('neighbor 36mm'), a.reason)
+        self.assertTrue(b.reason.startswith('neighbor 34mm'), b.reason)
+        # upright: corner wanted at neighbor + 4 mm, closed tip at 46.5 - 12 = 34.5 mm
+        self.assertAlmostEqual(force_dip(g, params), b.neighbor + 0.004 - 0.0345, delta=1e-9)
+        self.assertAlmostEqual(force_dip(g, params), 0.0035, delta=0.001)
+        self.assertIsNone(force_dip(g, replace(params, neighbor_force_max=0.0)))
+        self.assertIsNone(scene.plan(target, params=replace(params, neighbor_force_max=0.0),
+                                     force=True).chosen)
+        f = scene.plan(target, params=params, force=True)
+        fa, fb = f.candidates
+        self.assertTrue(fa.forced and fb.forced)
+        self.assertAlmostEqual(fa.intrusion, fa.neighbor + 0.004 - 0.0345, delta=1e-9)
+        self.assertIs(f.chosen, fb)  # least dip wins over the wrist turn
+        self.assertGreater(abs(fb.wrist_turn), abs(fa.wrist_turn))
+        self.assertEqual(f.options[0].name, 'B')
+        for o in f.options:  # min_grip_depth deep at every tilt, all backups
+            self.assertTrue(o.backup)
+            height = o.tip[2] - TABLE_Z
+            self.assertAlmostEqual(height, forced_tip_height(0.0465, o.tilt, params), delta=0.001)
+            self.assertAlmostEqual(grip_depth(0.0465, height, o.tilt, params), 0.012,
+                                   delta=0.001)
+        # a 4 mm cap: A (5.5 mm) stays refused, B is forced; 3 mm: none
+        f = scene.plan(target, params=replace(params, neighbor_force_max=0.004), force=True)
+        self.assertFalse(f.candidates[0].forced)
+        self.assertTrue(f.candidates[0].reason.startswith('neighbor'))
+        self.assertIs(f.chosen, f.candidates[1])
+        self.assertIsNone(scene.plan(target, params=replace(params, neighbor_force_max=0.003),
+                                     force=True).chosen)
+        # force changes nothing where a safe grasp exists
+        free_scene, free_target = self.scene()
+        plain = free_scene.plan(free_target, params=params)
+        forced = free_scene.plan(free_target, params=params, force=True)
+        self.assertFalse(forced.chosen.forced)
+        np.testing.assert_allclose(plain.position, forced.position, atol=1e-12)
+
+    def test_rolled_grasp_keeps_the_low_tip_over_the_neighbor(self):
+        scene, target = self.scene(0.0285)
+        params = replace(NEIGHBOR, max_roll_deg=25.0, roll_backup=True, roll_backup_max=8)
+        g = scene.plan(target, params=params)
+        a = g.candidates[0]
+        for o in g.options:
+            if o.roll and o.name == 'A':
+                rise = a.opening / 2 * math.sin(abs(o.roll)) * math.cos(o.tilt)
+                self.assertGreaterEqual(o.tip[2] - TABLE_Z - rise,
+                                        tip_height_for(0.0, o.tilt, params, a.neighbor) - 0.001)
 
 
 class TestTimings(unittest.TestCase):
