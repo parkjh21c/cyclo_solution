@@ -13,6 +13,10 @@ std::optional<geometry_msgs::msg::Pose> approach_tcp_target(const geometry_msgs:
 // Fixed MOVE_TO_OBSERVE hand orientation: tcp_yaw_deg (mirrored right) and tcp_pitch_deg down.
 geometry_msgs::msg::Quaternion approach_fixed_orientation(
     const ApproachConfig & config, const std::string & arm);
+// Cup view TCP pose: cup_view_back behind the rim along tcp_yaw_deg (mirrored right),
+// cup_view_up above it, hand pitched cup_view_pitch_deg down. body Z is the cup middle.
+geometry_msgs::msg::Pose cup_view_pose(const geometry_msgs::msg::Pose & body,
+    const ApproachConfig & config, const std::string & arm);
 geometry_msgs::msg::Pose tilt_tcp_target(
     const geometry_msgs::msg::Pose & pose, double degrees, double ceiling_degrees);
 moveit_msgs::msg::PlanningScene make_approach_scene(const Config & robot,

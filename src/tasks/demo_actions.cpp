@@ -819,7 +819,8 @@ void TaskManager::tick_cup_recovery() {
   const bool fresh = cup && cup->received >= arrived && context_.cup_acquired_after(*cup, arrived);
   if (!fresh && elapsed(arrived) <= demo_cup_recover_timeout_) return;
   const auto previous = recovery.previous;
-  demo_round_stage_seconds_["REFINE_CUP"] += elapsed(demo_stage_entered_); // Inside the round.
+  // Inside the round, under the stage that failed (REFINE_CUP, or APPROACH_CUP for a cup view).
+  demo_round_stage_seconds_[demo_stage_] += elapsed(demo_stage_entered_);
   cup_fresh_after_ = arrived;
   cup_via_done_ = false; // APPROACH_CUP starts with the via move (start_cup_via).
   cup_recovery_.reset();

@@ -5,7 +5,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from initial_pose_check import INITIAL_ARM, InitialPoseCheck, arm_joints  # noqa: E402
+from initial_pose_check import (  # noqa: E402
+    INITIAL_ARM,
+    InitialPoseCheck,
+    arm_joints,
+    view_window_open,
+)
 
 NAMES = arm_joints("right") + ["lift_joint"] + arm_joints("left")
 
@@ -78,6 +83,13 @@ class InitialPoseCheckTest(unittest.TestCase):
         self.feed(check, state(), start=0.0, end=1.0, step=0.01)
         check.observe(1.01, NAMES, state(right=moving))
         self.assertEqual(check.reason(0.95), "MOVING: arm_r_joint2")  # Newest state still counts.
+
+    def test_cup_view_window(self):
+        self.assertFalse(view_window_open(None, 10.0, 5.0))  # No request: initial pose only.
+        self.assertFalse(view_window_open(10.0, 9.99, 5.0))  # Image taken before the request.
+        self.assertTrue(view_window_open(10.0, 10.0, 5.0))
+        self.assertTrue(view_window_open(10.0, 15.0, 5.0))
+        self.assertFalse(view_window_open(10.0, 15.01, 5.0))  # Window over: never stays open.
 
 
 if __name__ == "__main__":

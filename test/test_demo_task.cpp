@@ -914,6 +914,54 @@ protected:
   }
 };
 
+// Cup view found no usable cup (APPROACH_CUP CUP_VIEW_FAILED): same recovery as CUP_MOVED.
+class DemoCupViewRecoveryTest : public DemoTest {
+protected:
+  void SetUp() override {
+    cup_timeout = 2.0;
+    DemoTest::SetUp();
+    side.left_supported = true;
+    approach->failures = 1;
+    approach->failure = "CUP_VIEW_FAILED";
+  }
+};
+
+TEST_F(DemoCupViewRecoveryTest, FailedViewGoesHomeMeasuresAndApproachesAgain) {
+  for (int i = 0; i < 3; ++i) feed_cup(.40, .10); // Saved cup from before the view.
+  geometry_msgs::msg::Point cup;
+  cup.x = .45;
+  cup_at = cup; // A new estimate once the left arm is home.
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_TRUE(result.get().result->success) << result.get().result->message;
+  EXPECT_EQ(approach->runs, 2);
+  EXPECT_EQ(refine->runs, 1); // No release at the failed view.
+  EXPECT_TRUE(approach->cup_after.has_value()); // The recovery approach skips the view.
+  ASSERT_GE(side.order.size(), 4u);
+  EXPECT_EQ(side.order[0], "right_return");
+  EXPECT_EQ(side.order[1], "left_return");    // Home holding the cell.
+  EXPECT_EQ(side.order[2], kCupRecoverVia);   // Then the via before the approach.
+  EXPECT_EQ(side.order[3], "left_return");    // After the round.
+  // No second right return for the recovery; PLACE_CUP's own right_return comes later.
+  EXPECT_EQ(static_cast<int>(std::count(side.order.begin(), side.order.begin() + 4, "right_return")), 1);
+}
+
+TEST_F(DemoNoCupRecoveryTest, FailedViewWithoutRecoveriesWaitsForTheOperator) {
+  approach->failures = 1;
+  approach->failure = "CUP_VIEW_FAILED";
+  auto goal = send(); ASSERT_TRUE(goal);
+  auto result = client->async_get_result(goal); wait(result);
+  EXPECT_FALSE(result.get().result->success);
+  ASSERT_TRUE(result.get().result->can_resume);
+  EXPECT_EQ(result.get().result->error_code, "CUP_VIEW_FAILED");
+  EXPECT_EQ(approach->runs, 1); // No stage retry.
+  EXPECT_EQ(side.left_starts, 0);
+  auto resumed = send("resume"); ASSERT_TRUE(resumed);
+  auto finished = client->async_get_result(resumed); wait(finished);
+  EXPECT_TRUE(finished.get().result->success) << finished.get().result->message;
+  EXPECT_EQ(approach->runs, 2);
+}
+
 TEST_F(DemoNoCupRecoveryTest, MovedCupWaitsForTheOperatorWithoutStageRetry) {
   refine->failures = 1;
   refine->failure = "CUP_MOVED"; // Cup check: rim not found or too far; the cell is still held.
@@ -1085,6 +1133,10 @@ TEST(DemoRecovery, CupRecoveryOnlyForMovedCupWithinTheLimit) {
   EXPECT_FALSE(demo_cup_recovery("REFINE_CUP", "CUP_MOVED", 0, 0));
   EXPECT_FALSE(demo_cup_recovery("REFINE_CUP", "WRIST_INPUT_MISSING", 0, 2));
   EXPECT_FALSE(demo_cup_recovery("PICK_CUP", "CUP_MOVED", 0, 2));
+  EXPECT_TRUE(demo_cup_recovery("APPROACH_CUP", "CUP_VIEW_FAILED", 0, 2));
+  EXPECT_FALSE(demo_cup_recovery("APPROACH_CUP", "CUP_VIEW_FAILED", 2, 2));
+  EXPECT_FALSE(demo_cup_recovery("APPROACH_CUP", "CUP_MOVED", 0, 2));
+  EXPECT_FALSE(demo_cup_recovery("REFINE_CUP", "CUP_VIEW_FAILED", 0, 2));
   EXPECT_TRUE(cup_recovery_config_error(2, 5.0).empty());
   EXPECT_TRUE(cup_recovery_config_error(0, 30.0).empty());
   EXPECT_TRUE(cup_recovery_config_error(5, .1).empty());

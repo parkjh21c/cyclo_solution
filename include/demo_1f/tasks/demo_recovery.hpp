@@ -24,17 +24,21 @@ inline bool demo_can_retry(const std::string & stage, const std::string & code) 
 // wait for the operator (resume), no stage retry.
 inline bool demo_operator_only(const std::string & stage, const std::string & code) {
   return (stage == "PICK_CUP" && code == "CUP_GRASP_EMPTY") ||
-         (stage == "REFINE_CUP" && code == "CUP_MOVED");
+         (stage == "REFINE_CUP" && code == "CUP_MOVED") ||
+         (stage == "APPROACH_CUP" && code == "CUP_VIEW_FAILED");
 }
 
 // Recovery approach: left arm (still holding the cell) to left_return's via first.
 // Left-arm joint steps only; checked at startup when approach.cup_moved_recoveries > 0.
 constexpr const char * kCupRecoverVia = "left_recover_via";
 
-// CUP_MOVED with recoveries left: left arm home holding the cell, new cup, APPROACH_CUP again.
+// CUP_MOVED (release check) or CUP_VIEW_FAILED (cup view found no usable cup) with recoveries
+// left: left arm home holding the cell, new cup, APPROACH_CUP again (without the view).
 inline bool demo_cup_recovery(
     const std::string & stage, const std::string & code, int used, int limit) {
-  return stage == "REFINE_CUP" && code == "CUP_MOVED" && used < limit;
+  const bool lost = (stage == "REFINE_CUP" && code == "CUP_MOVED") ||
+                    (stage == "APPROACH_CUP" && code == "CUP_VIEW_FAILED");
+  return lost && used < limit;
 }
 
 // Empty when approach.cup_moved_recoveries and approach.cup_recover_timeout are valid.

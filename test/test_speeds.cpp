@@ -107,6 +107,7 @@ void check_demo_scales(double multiplier) {
       {.20, .12}, multiplier);
   expect_scale({approach.gripper_scale, approach.gripper_acceleration}, {1.0, 1.0}, multiplier);
   expect_scale(approach.withdraw, {.20, .05}, multiplier);
+  expect_scale(approach.view_line, {.20, .10}, multiplier);
   expect_scale({pick.speed, pick.acceleration}, {.35, .7}, multiplier);
   expect_scale({pick.insert_speed, pick.insert_acceleration}, {.14, .07}, multiplier);
   expect_scale({pick.lift_speed, pick.lift_acceleration}, {.42, .56}, multiplier);

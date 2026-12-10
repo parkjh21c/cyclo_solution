@@ -69,7 +69,8 @@ bool HeadCupObserver::poll(const std::string & cup_id,
 bool HeadCupObserver::poll_frame(const std::string & cup_id,
     geometry_msgs::msg::PoseStamped & estimate,
     std::string & reason,
-    TimePoint after) const {
+    TimePoint after,
+    double * position_error) const {
   const auto frame = context_.cup_observation(cup_id, config_.cup_source);
   if (!frame) {
     reason = "No current " + config_.cup_source + " frame";
@@ -81,6 +82,7 @@ bool HeadCupObserver::poll_frame(const std::string & cup_id,
     return false;
   }
   fill(*frame, estimate);
+  if (position_error) *position_error = frame->observation.position_error;
   return true;
 }
 

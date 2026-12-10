@@ -15,6 +15,13 @@ def arm_joints(side):
     return [f"arm_{'l' if side == 'left' else 'r'}_joint{i}" for i in range(1, 8)]
 
 
+def view_window_open(since, stamp, window):
+    """Cup view (wrist_cup_init away from the initial pose): measure an image taken at stamp only
+    when a view request is open (since, None when closed) and stamp is within window after it.
+    Seconds."""
+    return since is not None and since <= stamp <= since + window
+
+
 class InitialPoseCheck:
     def __init__(self, side, joint_tolerance=0.02, lift_tolerance=0.01, still_window=0.5,
                  still_tolerance=0.005, max_age=0.5, initial=None, lift=INITIAL_LIFT):

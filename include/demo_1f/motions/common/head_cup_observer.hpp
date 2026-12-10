@@ -17,10 +17,12 @@ public:
       std::string & reason,
       std::optional<TimePoint> after = std::nullopt) const;
   // Newest single frame of cup_source taken after `after`, same checks; no 3-sample track.
+  // position_error, when given, receives the frame's BODY uncertainty.
   bool poll_frame(const std::string & cup_id,
       geometry_msgs::msg::PoseStamped & estimate,
       std::string & reason,
-      TimePoint after) const;
+      TimePoint after,
+      double * position_error = nullptr) const;
 
 private:
   bool valid_sample(CupState & state,

@@ -111,6 +111,40 @@ STOP부터 놓기까지 약 10 s. 컵 충돌 없음. 아직 시험하지 않은 
 - `left_home_via`는 빈손 기준으로 맞춘 값이고, 쥔 셀은 계획에 모델링되지 않는다.
 - 첫 시험은 `on` 모드에서 컵을 일부러 옮기고, 운영자가 바로 멈출 수 있게 준비한다.
 
+## 4단계: 접근 전 cup view, 놓기 체크 끔 (2026-12-09)
+
+놓는 자세에서는 쥔 셀과 손가락이 손목 depth 영상의 u 39–179, v 53–226(480×270)을 가려 입구가 약 8%만 보인다.
+그래서 확인을 놓기 직전이 아니라 접근 전에 한다. `approach.cup_view: "on"`, `cup_check: "off"`.
+
+흐름: `HANDOVER` → `APPROACH_CUP`[`MOVE_TO_CUP_VIEW` 고정 PTP → `VIEW_CUP` 측정 → `MOVE_TO_OBSERVE` LIN] → `REFINE_CUP` 바로 놓기
+
+- view 자세: 저장된 입구에서 접근 방향(yaw −45°) 뒤로 188 mm, 위로 37 mm, 손 70° 아래(`cup_view_back`, `cup_view_up`, `cup_view_pitch_deg`).
+  12-09 오프라인 점검에서 컵이 10 cm 움직여도 입구가 셀 오른쪽에 다 보였다.
+- 측정: 도착 후 `/wrist_cup_init/view_request`로 측정 창을 연다. 그 뒤 찍힌 `wrist_cup_init` VALID_VIEW 한 프레임(이미 3프레임 평균)을 쓴다.
+  예전(12-09 첫 시험)에는 TaskManager 추적기의 3프레임 확정을 한 번 더 기다려 연속 5프레임이 필요했고, 4회 중 2회가 3 s 안에 못 찾았다.
+- 새 측정은 xy만 쓴다. 입구 높이는 초기 자세 측정값을 유지한다. 5 mm 넘게 움직였으면 MoveIt 컵 모델을 옮긴 뒤 LIN.
+- 실패: `cup_view_wait`(3 s) 안에 VALID 없음, 또는 `cup_view_max_shift`(0.15 m) 초과, 또는 놓는 목표가 무효면 `CUP_VIEW_FAILED`.
+  TaskManager가 3단계와 같은 복구를 한다(셀 쥔 채 초기 자세 → 새 추정 → `left_home_via` → 컵 위 고정 PTP, view 없음). 복구 횟수를 다 썼거나 0이면 운영자 대기(재개 가능).
+  WARN에 그동안의 `wrist_cup_init` 판정 개수가 남는다(예: `wrist_cup_init frames: RIM_UNCERTAIN 6, RIM_UNSTABLE 4`).
+- view PTP가 움직이기 전에 실패하면 view 없이 저장된 컵으로 접근한다(12-09 동작 그대로, 체크 없이 놓음).
+- 복구 접근(`cup_fresh_after_`)은 view를 건너뛴다.
+- 12-09 첫 시험에서는 놓기 체크가 view 뒤에 잘못된 ABSENT STOP을 냈다(원인 미확인, view 측정의 입구 z가 의심됨). 지금은 체크를 끄고 z를 쓰지 않는다.
+
+### 컵 조각 합치기 (2026-12-10)
+
+- 12-09 저녁 로봇 시험: 옮기지 않은 컵인데 view 3회 중 2회가 `AMBIGUOUS: 2 cup-height regions`로 실패해 복구로 갔다.
+- 원인(12-10 bag, view 2회 181프레임): 위에서 보면 입구 테두리를 따라 depth가 빈 그림자 띠가 생긴다. 이 띠가 컵 하나를 윗면(6.5 cm)과 바깥 옆벽(7.0 cm) 두 영역으로 나눈다.
+  둘 다 컵 크기 조건을 통과해서 후보가 2개가 된다. 181프레임 중 162프레임이 이랬다.
+  쥔 셀, 0.5 m depth 한계, 바구니는 원인이 아니었다. 바구니 쪽 영역은 늘 크기/높이 조건에서 빠졌다.
+- 수정: `table_cup_rim(merge_split=True)`. view 프레임에서만 켠다(`wrist_cup_init`, 초기 자세 측정은 그대로).
+  컵 크기 후보 여러 개를 합친 점의 xy 폭(5–95%)이 컵 지름의 1.2배(12 cm) 이하면 한 컵으로 합쳐 테두리를 맞춘다. 넘으면 AMBIGUOUS 그대로.
+  옆벽은 위에서 봐도 컵 원 안에 있어서 한 컵은 약 지름 이내다. 1.6배(16 cm)면 맞닿은 두 컵도 합쳐질 수 있어서 1.2배로 했다.
+  성공하면 상태에 `merged=2`가 붙는다.
+- bag 재생: 181/181 RIM_FIT, 합친 폭 7.0–7.5 cm, 5 Hz 노드 기준 첫 VALID_VIEW 0.41–0.60 s.
+  옮기지 않은 컵도 view 측정은 초기 자세 측정과 7–8 mm 다르다(보는 각도 차이로 보임, 어느 쪽이 맞는지는 미확인).
+- 12-10 로봇: 옮기지 않은 컵 3회(7–9 mm), 옮긴 컵 시험 모두 view에서 측정, 복구 없음.
+- 저장된 컵 근처만 후보로 보는 방법은 쓰지 않는다. 컵이 많이 옮겨지면 view에서 못 찾게 된다.
+
 ## 분석 도구 (`tools/cup_check/`, 오프라인 bag 분석용, ROS 컨테이너에서 실행)
 
 - `wrist_cup_presence.py`: 레이캐스트 모델과 느린 격자 검색

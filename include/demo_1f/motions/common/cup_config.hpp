@@ -35,6 +35,15 @@ struct ApproachConfig {
   int cup_check_min_absent{3}; // ABSENT frames to stop when too few are FOUND; else UNCLEAR.
   double cup_check_wait{1.0}; // s to collect frames.
   double cup_check_agree{.003}; // Max gap of two re-checked corrections, m.
+  // Cup view (APPROACH_CUP): PTP to a pose that sees the rim past the held cell, measure the cup
+  // again with wrist_cup_init (xy only), then LIN to the release pose. No usable new cup:
+  // CUP_VIEW_FAILED (TaskManager recovery from the initial pose). off or on; fixed PTP mode only.
+  std::string cup_view{"off"};
+  double cup_view_pitch_deg{70};  // Downward hand pitch at the view pose, same heading as tcp_yaw_deg.
+  double cup_view_back{.188};     // TCP this far behind the saved rim along the heading, m.
+  double cup_view_up{.037};       // TCP this far above the saved rim, m.
+  double cup_view_wait{3.0};      // s for one new VALID frame; none: CUP_VIEW_FAILED.
+  double cup_view_max_shift{.15}; // A new cup farther than this from the saved one: CUP_VIEW_FAILED, m.
   std::string other_arm_return_sequence{}; // motion_sequences name; empty: approach arm moves alone
   std::string place_return_sequence{}; // Right return beside PLACE_CUP; empty: other_arm_return_sequence
   bool independent_return{true}; // demo.independent_return: the return runs as a side operation
@@ -44,6 +53,7 @@ struct ApproachConfig {
   double refine_correction_speed{}, refine_correction_acceleration{};
   double gripper_scale{}, gripper_acceleration{};
   MotionScale withdraw;
+  MotionScale view_line; // Cup view -> release LIN.
   std::string validate(const std::string & arm) const;
 };
 

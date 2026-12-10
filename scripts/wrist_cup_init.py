@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Left wrist cup location at the initial pose. Publishes observations, never commands."""
+"""Left wrist cup location at the initial pose, and at the cup view pose on request.
+
+Publishes observations, never commands. The cup view (handover_demo approach.cup_view) sends
+/wrist_cup_init/view_request (frame_id "view": open, "": close) once the arm stopped there;
+images taken within view_window after it are measured as at the initial pose (VALID_VIEW).
+View frames merge cup-sized pieces of one cup (wrist_cup_geometry.table_cup_rim merge_split).
+"""
 
 from collections import deque
 
@@ -11,9 +17,9 @@ from demo_1f.msg import CupObservation
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, JointState
-from std_msgs.msg import String
+from std_msgs.msg import Header, String
 from tf2_ros import Buffer, TransformListener
-from initial_pose_check import InitialPoseCheck
+from initial_pose_check import InitialPoseCheck, view_window_open
 from wrist_cup_geometry import rotation_matrix, table_cup_rim
 
 ARM_JOINTS = [f"arm_l_joint{i}" for i in range(1, 8)]
@@ -41,7 +47,13 @@ class WristCupInit(Node):
         self.joint_tolerance = self.declare_parameter("joint_tolerance", 0.02).value
         lift_tolerance = self.declare_parameter("lift_tolerance", 0.01).value
         self.period = self.declare_parameter("period", 0.2).value
+        # Cup view: seconds after a view request during which images are measured.
+        self.view_window = self.declare_parameter("view_window", 5.0).value
+        self.view_since = None  # Open view request stamp, seconds; None: closed.
+        self.viewing = False  # The frame being processed is a cup view frame.
         if not (
+            0 < self.view_window <= 30
+            and
             0 < self.near < self.far
             and len(self.workspace) == 4
             and self.workspace[0] < self.workspace[1]
@@ -76,7 +88,14 @@ class WristCupInit(Node):
         )
         self.create_subscription(CameraInfo, info_topic, self.camera_info, qos_profile_sensor_data)
         self.create_subscription(JointState, "/joint_states", self.joint_state, 10)
+        self.create_subscription(Header, "/wrist_cup_init/view_request", self.view_request, 1)
         self.create_timer(self.period, self.process)
+
+    def view_request(self, message):
+        opened = message.frame_id == "view"
+        self.view_since = rclpy.time.Time.from_msg(message.stamp).nanoseconds / 1e9 if opened else None
+        self.history.clear()  # Stability counts only frames of one view.
+        self.get_logger().info("cup view request " + ("opened" if opened else "closed"))
 
     def camera_info(self, message):
         self.info = message
@@ -141,8 +160,10 @@ class WristCupInit(Node):
             return
         self.tf_wait = None
         self.pending.clear()
+        stamp = rclpy.time.Time.from_msg(message.header.stamp).nanoseconds / 1e9
+        self.viewing = view_window_open(self.view_since, stamp, self.view_window)
         pose = self.at_initial_pose()
-        if pose is not None:
+        if pose is not None and not self.viewing:
             self.history.clear()
             self.publish(message, pose)
             return
@@ -185,6 +206,8 @@ class WristCupInit(Node):
             self.inner,
             self.wall,
             far=self.far,
+            # From the view pose the rim shadow splits one cup in two (2026-12-10 bag).
+            merge_split=self.viewing,
         )
         display = np.nan_to_num(np.clip((self.far - meters) / (self.far - self.near), 0, 1)) * 255
         display[~keep] = 0
@@ -235,9 +258,11 @@ class WristCupInit(Node):
             return
         fit["center"] = np.mean([p for _, p in self.history], axis=0)
         detail = (
-            f"VALID_INIT: rim XYZ={np.round(fit['center'], 4).tolist()} "
+            f"{'VALID_VIEW' if self.viewing else 'VALID_INIT'}: "
+            f"rim XYZ={np.round(fit['center'], 4).tolist()} "
             f"radius={fit['radius']:.3f}m residual={fit['residual'] * 1000:.1f}mm "
-            f"arc={fit['coverage_deg']:.0f}deg stable=3/3; no motion command"
+            f"arc={fit['coverage_deg']:.0f}deg stable=3/3"
+            f"{' merged=' + str(fit['merged']) if fit['merged'] > 1 else ''}; no motion command"
         )
         self.publish(message, detail, frame, fit)
 

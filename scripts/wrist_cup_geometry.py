@@ -288,11 +288,17 @@ def far_edge_ratio(meters, mask, limit):
 
 def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_height,
                   workspace, inner_radius=0.045, wall=0.005, band=0.015, max_residual=0.02,
-                  far=None, far_margin=0.02, max_far_edge=0.2):
+                  far=None, far_margin=0.02, max_far_edge=0.2, merge_split=False,
+                  merge_span=1.2):
     """Rim-band circle of one upright cup above a known-height table, in base_link.
 
     far: depth limit used for keep; a region whose outline lies mostly near it is a
     slice of a farther object (size unreliable) and is dropped, never used as the cup.
+    merge_split: cup-sized regions whose points together span at most merge_span cup
+    diameters on the table are one cup. Seen from above (the cup view), a depth shadow
+    along the rim splits the top from the outer side wall (2026-12-10 bag: 6.5 + 7.0 cm
+    pieces, 7.3 cm together). The side wall stays inside the cup's footprint, so one cup
+    spans at most about its diameter from any view; two separate cups span more.
     """
     fx, fy, cx, cy = intrinsics
     rows, cols = np.nonzero(keep)
@@ -326,6 +332,16 @@ def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_
     note = f" ({clipped} depth-clipped ignored)" if clipped else ""
     if not regions:
         return None, "NO_CANDIDATE: no cup-height region above the table" + note, regions
+    merged = 1
+    if len(regions) > 1 and merge_split:
+        union = np.vstack([region["points"] for region in regions])
+        span = np.percentile(union[:, :2], 95, axis=0) - np.percentile(union[:, :2], 5, axis=0)
+        if span.max() <= merge_span * diameter:
+            merged = len(regions)
+            regions = [{"mask": np.logical_or.reduce([region["mask"] for region in regions]),
+                        "points": union}]
+        else:
+            note += f" (together {span.max() * 100:.1f} cm, not one cup)"
     if len(regions) > 1:
         return None, f"AMBIGUOUS: {len(regions)} cup-height regions" + note, regions
     points = regions[0]["points"]
@@ -351,6 +367,7 @@ def table_cup_rim(meters, keep, intrinsics, rotation, translation, table_z, cup_
         "residual": residual,
         "coverage_deg": coverage,
         "points": rim,
+        "merged": merged,
     }, "RIM_FIT", regions
 
 

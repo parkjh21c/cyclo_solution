@@ -6,6 +6,7 @@
 #include <mutex>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 
@@ -38,6 +39,9 @@ public:
   // Latest /demo/basket_pose (wrist_basket_init): outer bottom center, base frame.
   void observe_basket(const geometry_msgs::msg::PoseStamped & pose);
   std::optional<geometry_msgs::msg::PoseStamped> basket() const;
+  // Cup view: ask wrist_cup_init to measure the cup away from the initial pose (images taken from
+  // now on, for its view_window), or to stop. A perception request, not a robot command.
+  void request_wrist_view(bool on);
   rclcpp::Time now() const { return node_.now(); } // Node clock, for observation ages.
   const std::string & planning_frame() const { return config_.planning_frame; }
   std::optional<geometry_msgs::msg::PoseStamped> transform_pose(
@@ -87,6 +91,7 @@ private:
   rclcpp::Subscription<msg::CupObservation>::SharedPtr cup_subscription_, wrist_subscription_,
       wrist_check_subscription_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr basket_subscription_;
+  rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr view_request_;
   std::optional<geometry_msgs::msg::PoseStamped> basket_;
 
   struct PositionSample {

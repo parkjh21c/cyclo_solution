@@ -87,6 +87,7 @@ rclcpp::NodeOptions cup_speed_options(std::vector<rclcpp::Parameter> overrides =
   add("approach.refine_correction", approach.refine_correction_speed, approach.refine_correction_acceleration);
   add("approach.gripper", approach.gripper_scale, approach.gripper_acceleration);
   add("approach.withdraw", approach.withdraw.velocity, approach.withdraw.acceleration);
+  add("approach.view_line", .2, .1);
   const auto pour = test_pour_config();
   add("pour.above", pour.ptp_speed, pour.ptp_acceleration);
   add("pour.return", pour.return_scale.velocity, pour.return_scale.acceleration);
@@ -116,6 +117,48 @@ TEST(ApproachGeometry, PreservesHeightAndCenterAssumptionWithoutExtraPadding) {
   EXPECT_TRUE(scene.robot_state.attached_collision_objects.empty());
   const auto small = make_approach_scene({}, config, body, .004);
   EXPECT_NEAR(small.world.collision_objects.front().primitives.front().dimensions[1], .048, 1e-10);
+}
+
+TEST(ApproachGeometry, CupViewPoseBehindAndAboveTheRim) {
+  ApproachConfig config = test_approach_config();
+  config.cup_height = .135;
+  geometry_msgs::msg::Pose body; // 2026-12-09 saved rim (0.4215, 0.1888, 0.8572), z = cup middle
+  body.position.x = .4215;
+  body.position.y = .1888;
+  body.position.z = .8572 - .135 / 2;
+  body.orientation.w = 1;
+  const auto left = cup_view_pose(body, config, "left");
+  // 2026-12-09 offline IK check solved this TCP: (0.288, 0.322, 0.894)
+  EXPECT_NEAR(left.position.x, .4215 - .188 * std::cos(-M_PI / 4), 1e-9);
+  EXPECT_NEAR(left.position.y, .1888 - .188 * std::sin(-M_PI / 4), 1e-9);
+  EXPECT_NEAR(left.position.z, .8572 + .037, 1e-9);
+  EXPECT_NEAR(*tcp_pitch(left.orientation), 70 * M_PI / 180, 1e-6);
+  EXPECT_NEAR(*tcp_yaw(left.orientation), -M_PI / 4, 1e-6);
+  const auto right = cup_view_pose(body, config, "right"); // mirrored heading
+  EXPECT_NEAR(*tcp_yaw(right.orientation), M_PI / 4, 1e-6);
+  EXPECT_NEAR(right.position.y, .1888 - .188 * std::sin(M_PI / 4), 1e-9);
+}
+
+TEST(ApproachGeometry, ValidatesCupView) {
+  ApproachConfig config = test_approach_config();
+  EXPECT_TRUE(config.validate("left").empty()); // off by default
+  config.cup_view = "on";
+  EXPECT_TRUE(config.validate("left").empty());
+  config.cup_view = "log";
+  EXPECT_FALSE(config.validate("left").empty()); // only off and on
+  config = test_approach_config();
+  config.cup_view = "on";
+  config.fixed_pose = false;
+  EXPECT_FALSE(config.validate("left").empty()); // fixed PTP approach only
+  config = test_approach_config();
+  config.cup_view_pitch_deg = 85;
+  EXPECT_FALSE(config.validate("left").empty());
+  config = test_approach_config();
+  config.cup_view_wait = 0;
+  EXPECT_FALSE(config.validate("left").empty());
+  config = test_approach_config();
+  config.cup_view_max_shift = .31;
+  EXPECT_FALSE(config.validate("left").empty());
 }
 
 TEST(ApproachGeometry, RejectsInvalidCupSceneSize) {
@@ -1971,6 +2014,104 @@ TEST_F(ApproachFixture, FixedPoseLeavesThePairedPathUnchanged) {
   EXPECT_EQ(executor.paired_calls, 1);
   ASSERT_EQ(executor.steps.size(), 2u);
   EXPECT_TRUE(executor.steps[1].position_only);
+}
+
+// Cup view on: FIND_CUP saved the cup at (.54, 0, .84); the view PTP has run and VIEW_CUP waits.
+class CupViewFixture : public ApproachFixture {
+protected:
+  void SetUp() override {
+    ApproachFixture::SetUp();
+    config.fixed_pose = true;
+    config.cup_view = "on";
+  }
+  void start_view() {
+    ASSERT_TRUE(start("left"));
+    advance("VIEW_CUP");
+    ASSERT_EQ(executor.steps.size(), 1u);
+    EXPECT_EQ(executor.steps[0].name, "MOVE_TO_CUP_VIEW");
+  }
+  // One wrist_cup_init-like frame of the cup source, then one tick.
+  void view_frame(bool valid, double x, double y, double z, const std::string & detail = "") {
+    msg::CupObservation o;
+    o.observation_type = msg::CupObservation::BODY;
+    o.header.frame_id = robot.planning_frame;
+    o.header.stamp = node->now();
+    o.source = config.cup_source;
+    o.cup_id = "cup";
+    o.valid = valid;
+    o.detail = detail;
+    o.body_position.x = x;
+    o.body_position.y = y;
+    o.body_position.z = z;
+    o.inner_radius = config.inner_radius;
+    o.position_error = .09;
+    o.confidence = 1;
+    context->observe_cup(o);
+    std::this_thread::sleep_for(1ms);
+    feedback();
+    motion->tick();
+  }
+};
+
+TEST_F(CupViewFixture, OneFrameMovesTheReleaseHorizontallyAndKeepsTheSavedRimHeight) {
+  start_view();
+  view_frame(true, .57, .02, .87, "VALID_VIEW: test"); // 36 mm away, rim 30 mm higher.
+  EXPECT_NE(motion->result().detail.find("rim z kept"), std::string::npos) << motion->result().detail;
+  advance("OBSERVATION_READY");
+  ASSERT_EQ(executor.steps.size(), 2u);
+  const auto & line = executor.steps[1];
+  EXPECT_EQ(line.name, "MOVE_TO_OBSERVE");
+  EXPECT_EQ(line.type, "linear");
+  geometry_msgs::msg::Pose body; // Viewed xy, saved z.
+  body.position.x = .57;
+  body.position.y = .02;
+  body.position.z = .84;
+  body.orientation.w = 1;
+  std::string reason;
+  const auto expected = approach_tcp_target(body, config, "left", .09, reason);
+  ASSERT_TRUE(expected) << reason;
+  EXPECT_NEAR(line.target[0], expected->position.x, 1e-9);
+  EXPECT_NEAR(line.target[1], expected->position.y, 1e-9);
+  EXPECT_NEAR(line.target[2], expected->position.z, 1e-9);
+  EXPECT_TRUE(motion->result().sequence_completed);
+  EXPECT_NE(motion->result().detail.find("cup view: cup at (0.570, 0.020)"), std::string::npos)
+      << motion->result().detail;
+}
+
+TEST_F(CupViewFixture, NoValidFrameFailsForTheRecoveryWithFrameCounts) {
+  config.cup_view_wait = .5; // Slow Jetson runs: the three frames must land inside the wait.
+  start_view();
+  view_frame(false, .54, 0, .84, "RIM_UNCERTAIN: arc=90deg");
+  view_frame(false, .54, 0, .84, "RIM_UNCERTAIN: arc=100deg");
+  view_frame(false, .54, 0, .84, "RIM_UNSTABLE: 1/3");
+  EXPECT_TRUE(motion->running());
+  std::this_thread::sleep_for(550ms);
+  feedback();
+  motion->tick();
+  EXPECT_FALSE(motion->running());
+  EXPECT_EQ(motion->result().code, "CUP_VIEW_FAILED");
+  EXPECT_NE(motion->result().detail.find("RIM_UNCERTAIN 2, RIM_UNSTABLE 1"), std::string::npos)
+      << motion->result().detail;
+  EXPECT_EQ(executor.steps.size(), 1u); // Nothing moved after the view.
+  EXPECT_TRUE(demo_cup_recovery("APPROACH_CUP", "CUP_VIEW_FAILED", 0, 2));
+  EXPECT_TRUE(demo_operator_only("APPROACH_CUP", "CUP_VIEW_FAILED"));
+}
+
+TEST_F(CupViewFixture, ACupBeyondTheMaxShiftFailsForTheRecovery) {
+  start_view();
+  view_frame(true, .54 + .2, 0, .84, "VALID_VIEW: test");
+  EXPECT_EQ(motion->result().code, "CUP_VIEW_FAILED");
+  EXPECT_NE(motion->result().detail.find("beyond cup_view_max_shift"), std::string::npos)
+      << motion->result().detail;
+  EXPECT_EQ(executor.steps.size(), 1u);
+}
+
+TEST_F(CupViewFixture, RecoveryApproachSkipsTheView) {
+  ASSERT_TRUE(start("left"));
+  motion->require_cup_after(Clock::now()); // As TaskManager after a cup recovery.
+  advance("OBSERVATION_READY");
+  ASSERT_EQ(executor.steps.size(), 1u);
+  EXPECT_EQ(executor.steps[0].name, "MOVE_TO_OBSERVE");
 }
 
 TEST(ApproachGeometry, CupRecoveryViaNeedsValidLeftArmJointSteps) {

@@ -133,6 +133,21 @@ std::string ApproachConfig::validate(const std::string & arm) const {
   if (cup_check != "off" && refine_observe) {
     return "Cup check applies only to the in-place release (refine_observe false)";
   }
+  if (cup_view != "off" && cup_view != "on") {
+    return "Cup view must be off or on";
+  }
+  // The view pitch is its own setting: the release pitch limits above do not apply to it.
+  if (!std::isfinite(cup_view_pitch_deg) || cup_view_pitch_deg < 20 || cup_view_pitch_deg > 80 ||
+      !std::isfinite(cup_view_back) || cup_view_back < .05 || cup_view_back > .3 ||
+      !std::isfinite(cup_view_up) || std::abs(cup_view_up) > .15 ||
+      !std::isfinite(cup_view_wait) || cup_view_wait <= 0 || cup_view_wait > 10 ||
+      !std::isfinite(cup_view_max_shift) || cup_view_max_shift <= 0 || cup_view_max_shift > .3) {
+    return "Cup view needs pitch 20..80 deg, back 0.05..0.3 m, |up| <= 0.15 m, "
+           "0 < wait <= 10 s and 0 < max_shift <= 0.3 m";
+  }
+  if (cup_view == "on" && (!fixed_pose || !independent_return)) {
+    return "Cup view needs fixed_pose and demo.independent_return (fixed PTP approach)";
+  }
   return {};
 }
 
@@ -189,6 +204,12 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
       node.declare_parameter("approach.cup_check_min_found", c.cup_check_min_found, descriptor);
   c.cup_check_min_absent =
       node.declare_parameter("approach.cup_check_min_absent", c.cup_check_min_absent, descriptor);
+  c.cup_view = node.declare_parameter("approach.cup_view", c.cup_view, descriptor);
+  number("cup_view_pitch_deg", c.cup_view_pitch_deg);
+  number("cup_view_back", c.cup_view_back);
+  number("cup_view_up", c.cup_view_up);
+  number("cup_view_wait", c.cup_view_wait);
+  number("cup_view_max_shift", c.cup_view_max_shift);
   c.offset_xy = node.declare_parameter("approach.offset_xy", c.offset_xy, descriptor);
   c.cup_source = node.declare_parameter("approach.cup_source", c.cup_source, descriptor);
   c.other_arm_return_sequence = node.declare_parameter(
@@ -210,6 +231,7 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
   c.gripper_scale = gripper.velocity;
   c.gripper_acceleration = gripper.acceleration;
   c.withdraw = speeds.resolve("approach.withdraw");
+  c.view_line = speeds.resolve("approach.view_line");
   return c;
 }
 
@@ -286,5 +308,20 @@ geometry_msgs::msg::Quaternion approach_fixed_orientation(
   q.setRPY(0, -M_PI / 2 + config.tcp_pitch_deg * M_PI / 180,
       (arm == "left" ? 1 : -1) * config.tcp_yaw_deg * M_PI / 180);
   return tf2::toMsg(q);
+}
+
+geometry_msgs::msg::Pose cup_view_pose(const geometry_msgs::msg::Pose & body,
+    const ApproachConfig & config, const std::string & arm) {
+  // 2026-12-09 offline check (tool not kept): from here the rim sits right of the held cell in
+  // the wrist image, whole even when the cup moved 10 cm.
+  const double yaw = (arm == "left" ? 1 : -1) * config.tcp_yaw_deg * M_PI / 180;
+  geometry_msgs::msg::Pose pose;
+  pose.position.x = body.position.x - config.cup_view_back * std::cos(yaw);
+  pose.position.y = body.position.y - config.cup_view_back * std::sin(yaw);
+  pose.position.z = body.position.z + config.cup_height / 2 + config.cup_view_up; // rim + up
+  tf2::Quaternion q;
+  q.setRPY(0, -M_PI / 2 + config.cup_view_pitch_deg * M_PI / 180, yaw);
+  pose.orientation = tf2::toMsg(q);
+  return pose;
 }
 } // namespace demo_1f

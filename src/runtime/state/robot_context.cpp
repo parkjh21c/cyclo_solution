@@ -41,6 +41,8 @@ RobotContext::RobotContext(rclcpp::Node & node, const Config & config, HeadCupTr
       [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
         observe_basket(*message);
       });
+  view_request_ = node.create_publisher<std_msgs::msg::Header>("/wrist_cup_init/view_request",
+      rclcpp::QoS(1).reliable());
   cup_tf_timer_ = node.create_wall_timer(std::chrono::milliseconds(10), [this]() {
     process_pending_cups();
   });
@@ -63,6 +65,13 @@ void RobotContext::observe_basket(const geometry_msgs::msg::PoseStamped & pose) 
 std::optional<geometry_msgs::msg::PoseStamped> RobotContext::basket() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return basket_;
+}
+
+void RobotContext::request_wrist_view(bool on) {
+  std_msgs::msg::Header request;
+  request.stamp = node_.now();
+  request.frame_id = on ? "view" : ""; // wrist_cup_init: "view" opens its window, "" closes it.
+  view_request_->publish(request);
 }
 
 Snapshot RobotContext::snapshot() const {
