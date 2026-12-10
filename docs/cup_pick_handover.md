@@ -122,7 +122,8 @@ sweep 두 구간은 Pilz LIN(위치 직선 + 자세 slerp)이고, 스무딩 후 
 관절 직선 및 `pour_tilt`의 LIN 재시도에 적용합니다. `pour_lower`와 sweep 두 LIN 구간은 `speeds.pour.sweep_lin`(0.3/0.15),
 `pour_lift`와 `pour_lift_mid`의 LIN 재시도는 `speeds.pour.tilt_lift_lin`(0.5/0.25)을 사용합니다.
 촘촘한 LIN 기울이기는 jerk 제한 때문에 느렸습니다.
-립 목표는 시작 `sweep_start_shift`(+0.075, 로봇 왼쪽), 끝 `sweep_end_shift`(−0.12), 둘 다 림 안쪽 clamp. 체인이 움직이기 전 실패하면
+립 목표는 시작 `sweep_start_shift`(−0.03, 바구니 가운데에서 로봇 오른쪽 3 cm, 2026-12-10), 끝 `sweep_end_shift`(−0.11), 둘 다 림 안쪽 clamp.
+`pour.*`를 바꾸면 `config/pour_fixed_trajectory.yaml`을 다시 만들어야 고정 궤적이 재생됩니다(설정이 다르면 실시간 경로). 체인이 움직이기 전 실패하면
 같은 각도의 LIN 기울이기(세운 컵에서 시작점까지 LIN 하나)로, 그다음 끝 각도 115°, 100°로 재시도하고, `pour_lift_mid`(PTP)가 움직이기 전 실패하면 LIN `pour_lift_mid` + `pour_lift`로 한 번 더 시도한 뒤 실패합니다(컵은 바구니 위에 기울어진 채;
 립이 낮아 제자리 세우기는 컵 바닥이 바구니 바닥에 닿으므로 fallback 없음). lift 뒤 `pour_return` 실패도 그대로 실패입니다.
 체인 경로는 스무딩 후 실행 전에 충돌 검사됩니다. 로봇 실행(2026-12-01, 바구니 (0.402, −0.221) yaw 89.6°): 재시도 없이 성공,
