@@ -13,7 +13,6 @@ TaskManager가 전체 순서와 제한된 자동 재시도·취소·재개를 �
 중간에 멈춘 뒤 `d`/`1`의 초기 자세 단계는 그리퍼를 열기 전에
 MoveIt에서 손에 붙은 컵 모델(`demo_place_cup`)을 떼고 삭제합니다(`RELEASE_CUP_MODEL`).
 책상 위에 장애물로 등록된 컵은 그대로 둡니다. 재시작 없이 다시 실행할 수 있습니다.
-놓기 뒤 손 빼기(`WITHDRAW_CUP`)는 기본으로 끕니다. `config/demo.yaml`의 `demo.withdraw_cup: true`로 켭니다.
 `PICK_CUP`은 동작 전 실패인 `CUP_NOT_FOUND`만 자동 재시도합니다.
 초기 자세는 `config/demo.yaml`에서 설정하며 헤드는 0.69rad, 리프트는 -0.075m입니다(2026-12-04 책상 74.5cm로 -0.1에서 변경).
 픽 재시도나 중간 단계 재개 때 완료한 초기 자세 이동은 반복하지 않습니다.
@@ -122,7 +121,6 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
 - `/approach_cup`: 저장된 컵 위치(`cup_source`: 손목 또는 헤드캠) 근처까지 TCP 이동.
 - `/refine_cup`: 손목캠 입구 관측 → 보정·하강 이동 → 그리퍼 열기.
   `approach.refine_observe: false`(현재 설정)이면 관측·보정 없이 접근 위치에서 바로 엽니다.
-- `/withdraw_cup`: 각 손의 현재 TCP에서 10cm 상승 → TCP 정면 반대로 8cm 후퇴; 그리퍼 유지.
 - `/pick_cup`: 그리퍼 열기 → 파지 전 위치 → 수평 직선 삽입 → 닫기 → 컵 attach → 들어 올린 채 정지.
 - `/handover_cup`: 왼손이 든 컵을 오른손으로 넘김. 오른손이 컵을 든 채 정지 (메뉴 `7`).
 - `/pour_cup`: 오른손이 든 컵을 바구니 위에서 95°로 기울인 뒤 로봇 오른쪽으로 이동하며 125°까지 붓고, 들어 올리며 세운 뒤 넘김 자세로 복귀 (메뉴 `8`, `pour.sweep_enabled: false`면 이전 왕복 붓기).
@@ -480,7 +478,7 @@ src/
   motions/
     common/                  CupMotion, HeadCupObserver, 컵 설정·장면
     handover/                HandoverMotion
-    place/                   ApproachCupMotion, RefineCupMotion, WithdrawCupMotion
+    place/                   ApproachCupMotion, RefineCupMotion, PlaceCupMotion
     pick/                    PickCupMotion, 파지 전 목표 기하·설정
   runtime/
     config.cpp               로봇/핸드오버 설정 로딩·검증
@@ -510,7 +508,6 @@ test/                        기하, 상태 전이, 취소, ROS/웹 회귀 테�
 | `HandoverMotion` | 방향별 시퀀스 → 양팔 접근·인계·후퇴 |
 | `ApproachCupMotion` | 헤드 BODY 관측 → 충돌 장면 적용 → 컵 근처 접근 |
 | `RefineCupMotion` | 손목 RIM 관측·필요 시 pitch 조정 → 낮아진 중심으로 이동 → 그리퍼 열기 |
-| `WithdrawCupMotion` | 지정한 손 또는 양손 순차 실행 → 방향 유지·10cm 상승 → TCP 뒤로 8cm 후퇴 |
 | `PickCupMotion` | 저장된 컵 위치 → joint6 기준 접근 방향 → 열기·파지 전 위치 → 삽입·닫기·attach·상승 |
 | `HeadCupTracker` | 헤드 BODY 상시 수집 → 유효 3프레임 평균 갱신 → 가려져도 마지막 위치 유지 |
 | `HeadCupObserver` | 저장된 헤드 위치의 수명·치수·오차 확인 → 접근용 스냅샷 |
@@ -536,7 +533,6 @@ ROS 패키지·액션 이름·메뉴 번호는 유지합니다. 공개 C++ 헤�
 #include "demo_1f/tasks/task_manager.hpp"
 #include "demo_1f/motions/place/approach_cup_motion.hpp"
 #include "demo_1f/motions/place/refine_cup_motion.hpp"
-#include "demo_1f/motions/place/withdraw_cup_motion.hpp"
 #include "demo_1f/motions/pick/pick_cup_motion.hpp"
 
 // context/executor/scene → 모션 → TaskManager 순서로 생성합니다.
@@ -544,7 +540,6 @@ ROS 패키지·액션 이름·메뉴 번호는 유지합니다. 공개 C++ 헤�
 demo_1f::TaskManager tasks(node, context, handover, {
     {"/approach_cup", approach},
     {"/refine_cup", refine},
-    {"/withdraw_cup", withdraw},
     {"/pick_cup", pick},
 });
 ```
@@ -652,17 +647,7 @@ ros2 action send_goal /refine_cup demo_1f/action/ApproachCup \
   하강 거리와 열림 위치는 `approach.refine_lower_distance`와 `approach.refine_gripper_open`에서 조정합니다.
   출발·목표 TCP는 측정 입구보다 최소 1.5cm 위여야 하며 경로 상자의 아래쪽만 이 높이로 제한하며 X/Y 및 위쪽 여유는 기본 4cm로 유지합니다. 충돌 검사를 유지합니다.
   셀 파지 오프셋·셀 충돌 형상은 아직 반영하지 않습니다.
-  손 빼기는 별도 `/withdraw_cup` 액션으로 실행합니다(메뉴에서는 제거). `demo.withdraw_cup: true`인
-  전체 데모는 `arm: both`로 왼손 → 오른손을 순차 실행합니다. 동시 이동은 아닙니다.
-  `arm: left` / `right`로 한 손만 실행할 수도 있습니다. 양손 미리보기는 지원하지 않으며
-  각 손을 따로 미리보기합니다. 컵 재인식 없이
-  현재 TCP 방향을 유지한 채 세계 좌표 Z로 10cm 상승하고,
-  TCP 정면의 반대(+TCP Z)로 8cm 후퇴합니다. 두 구간은 충돌 검사되는 Pilz LIN이며
-  두 구간의 배율은 `speeds.approach.withdraw`(0.20/0.05)입니다.
-  후퇴 방향이 아래를 향하면 중단합니다. 이동 실패·취소 시 다음 구간을 실행하지 않습니다.
   `5`번은 셀 놓기까지만 수행합니다. 수동 테스트는 `5` → `6`(컵 잡기) 순서입니다.
-  `withdraw_cup`을 켠 `d` 전체 데모는 놓기 후 `WITHDRAW_CUP` → `PICK_CUP` 순서로 실행합니다.
-  한 손이 실패·취소되면 나머지 손이나 초기 자세 복귀를 시작하지 않습니다.
   책상 전체 충돌 모델은 `wrist_table_init.py`의 `demo_table`이 담당합니다.
   보정 액션 완료는 하강·그리퍼 열기 완료이며 실제 셀의 컵 안 착지는 확인하지 않습니다.
 

@@ -279,7 +279,7 @@ protected:
   std::string place_sequence; // approach.place_return_sequence
   std::unique_ptr<HandoverMotion> handover;
   std::unique_ptr<InitialPoseMotion> initial;
-  std::unique_ptr<Cup> approach, refine, withdraw, pick_cup, handover_cup, pour, handover_back, place;
+  std::unique_ptr<Cup> approach, refine, pick_cup, handover_cup, pour, handover_back, place;
   std::unique_ptr<TaskManager> manager;
   rclcpp_action::Server<Pick>::SharedPtr backend;
   rclcpp_action::Client<Demo>::SharedPtr client;
@@ -288,7 +288,6 @@ protected:
   int cells = 1, cell_picks = 0;   // Picks after the cells are gone report BASKET_EMPTY.
   int moved_failure_at = 0, stall_pick_at = 0;
   bool stall_pick = false, moved_failure = false, uncertain_stop = false;
-  bool withdraw_enabled = false;
   bool grasp_recover = false;      // demo.grasp_check.recover
   int plan_fails_after = 0;        // Picks after this many report PICK_PLAN_FAILED (0: none).
   std::vector<std::string> goals;  // "pick" or "recover", "+skip", "+keep" of every request.
@@ -319,7 +318,6 @@ protected:
 
   void SetUp() override {
     std::vector<rclcpp::Parameter> overrides = {rclcpp::Parameter("demo.retry_delay", .01),
-        rclcpp::Parameter("demo.withdraw_cup", withdraw_enabled),
         rclcpp::Parameter("demo.grasp_check.recover", grasp_recover),
         rclcpp::Parameter("demo.prepare_pick_during_refine", prepare),
         rclcpp::Parameter("demo.independent_return", independent),
@@ -380,7 +378,6 @@ protected:
     initial = std::make_unique<InitialPoseMotion>(config, *context, executor, &scene);
     approach = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
     refine = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
-    withdraw = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
     pick_cup = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
     handover_cup = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
     pour = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
@@ -388,7 +385,7 @@ protected:
     place = std::make_unique<Cup>(config, cup_config, *context, executor, scene);
     manager = std::make_unique<TaskManager>(*node, *context, *handover,
         std::vector<CupMotionRegistration>{{"/approach_cup", *approach}, {"/refine_cup", *refine},
-            {"/withdraw_cup", *withdraw}, {"/pick_cup", *pick_cup},
+            {"/pick_cup", *pick_cup},
             {"/handover_cup", *handover_cup}, {"/pour_cup", *pour},
             {"/handover_cup_back", handover_back_module()}, {"/place_cup", *place}},
         initial.get(), &head, &side);
@@ -579,16 +576,7 @@ protected:
     release_service.reset();
     client.reset(); backend.reset(); backend_node.reset(); manager.reset();
     place.reset(); handover_back.reset(); pour.reset(); handover_cup.reset();
-    pick_cup.reset(); withdraw.reset(); refine.reset(); approach.reset(); initial.reset(); handover.reset(); context.reset(); node.reset();
-  }
-};
-
-// Same fixture with the old WITHDRAW_CUP stage enabled.
-class DemoWithdrawTest : public DemoTest {
-protected:
-  void SetUp() override {
-    withdraw_enabled = true;
-    DemoTest::SetUp();
+    pick_cup.reset(); refine.reset(); approach.reset(); initial.reset(); handover.reset(); context.reset(); node.reset();
   }
 };
 
@@ -613,8 +601,7 @@ TEST_F(DemoTest, StandaloneCupActionsUseTheirAssignedHeadPose) {
       {"/handover_cup", "left", handover_cup.get(), "look_middle"},
       {"/pour_cup", "right", pour.get(), "look_right"},
       {"/handover_cup_back", "right", handover_back.get(), "look_middle"},
-      {"/place_cup", "left", place.get(), "look_left"},
-      {"/withdraw_cup", "left", withdraw.get(), "look_middle"}};
+      {"/place_cup", "left", place.get(), "look_left"}};
   for (const auto & task : tasks) {
     auto action_client = rclcpp_action::create_client<action::ApproachCup>(node, task.action);
     ASSERT_TRUE(action_client->wait_for_action_server(2s));
@@ -632,7 +619,7 @@ TEST_F(DemoTest, StandaloneCupActionsUseTheirAssignedHeadPose) {
   }
   // Same pose as the previous goal is not sent again.
   EXPECT_EQ(head.commands, (std::vector<std::string>{"look_left", "look_middle",
-      "look_right", "look_middle", "look_left", "look_middle"}));
+      "look_right", "look_middle", "look_left"}));
   auto manual = rclcpp_action::create_client<action::Handover>(node, "/handover");
   ASSERT_TRUE(manual->wait_for_action_server(2s));
   action::Handover::Goal manual_goal;
@@ -640,7 +627,8 @@ TEST_F(DemoTest, StandaloneCupActionsUseTheirAssignedHeadPose) {
   auto accepted = manual->async_send_goal(manual_goal); wait(accepted);
   ASSERT_TRUE(accepted.get());
   auto result = manual->async_get_result(accepted.get()); wait(result);
-  EXPECT_EQ(head.commands.size(), 6u); // Handover is look_middle, already sent.
+  ASSERT_EQ(head.commands.size(), 6u); // The manual handover looks middle.
+  EXPECT_EQ(head.commands.back(), "look_middle");
 }
 
 TEST_F(DemoTest, StandalonePourStartsWithItsHeadCommandWithoutWaiting) {
@@ -817,7 +805,6 @@ TEST_F(DemoTest, SequencesAllMotionsAndRetriesOnlyFailedStage) {
   EXPECT_FALSE(head.in_flight);
   EXPECT_EQ(approach->runs, 2);
   EXPECT_EQ(refine->runs, 1);
-  EXPECT_EQ(withdraw->runs, 0); // Disabled by default.
   EXPECT_EQ(pick_cup->runs, 1);
   EXPECT_EQ(result.get().result->holding_state, "UNVERIFIED");
   EXPECT_EQ(pick_cup->requested_arm, "left");
@@ -830,17 +817,6 @@ TEST_F(DemoTest, SequencesAllMotionsAndRetriesOnlyFailedStage) {
   EXPECT_EQ(handover_back->requested_arm, "right");
   EXPECT_EQ(place->runs, 1);
   EXPECT_EQ(place->requested_arm, "left");
-  EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
-}
-TEST_F(DemoWithdrawTest, EnabledWithdrawalRunsBetweenReleaseAndReturn) {
-  auto goal = send(); ASSERT_TRUE(goal);
-  auto result = client->async_get_result(goal); wait(result);
-  EXPECT_TRUE(result.get().result->success);
-  EXPECT_EQ(withdraw->runs, 1);
-  EXPECT_EQ(withdraw->requested_arm, "both");
-  EXPECT_EQ(pick_cup->runs, 1);
-  EXPECT_EQ(executor.executed,
-      (std::vector<std::string>{"initial_test", "handover_test", "initial_test"}));
   EXPECT_EQ(result.get().result->last_completed_stage, "RETURN_INITIAL");
 }
 TEST_F(DemoTest, CupPickRetriesOnlyMissingCup) {
@@ -1574,40 +1550,7 @@ TEST_F(DemoTest, FailedRefinementNeverStartsReturnToInitial) {
   auto result = client->async_get_result(goal); wait(result);
   EXPECT_FALSE(result.get().result->success);
   EXPECT_EQ(result.get().result->last_completed_stage, "APPROACH_CUP");
-  EXPECT_EQ(withdraw->runs, 0);
   EXPECT_EQ(executor.executed, (std::vector<std::string>{"initial_test", "handover_test"}));
-}
-
-TEST_F(DemoWithdrawTest, WithdrawalFailureNeverStartsReturnOrRepeatsRelease) {
-  withdraw->failures = 1;
-  withdraw->failure = "EXECUTION_FAILED";
-  auto goal = send(); ASSERT_TRUE(goal);
-  auto result = client->async_get_result(goal); wait(result);
-  EXPECT_FALSE(result.get().result->success);
-  EXPECT_EQ(result.get().result->last_completed_stage, "REFINE_CUP");
-  EXPECT_FALSE(result.get().result->can_resume);
-  EXPECT_EQ(refine->runs, 1);
-  EXPECT_EQ(withdraw->runs, 1);
-  EXPECT_EQ(executor.executed, (std::vector<std::string>{"initial_test", "handover_test"}));
-}
-
-TEST_F(DemoTest, StandaloneWithdrawalDoesNotStartReleaseOrInitialPose) {
-  backend.reset();
-  pump();
-  auto manual = rclcpp_action::create_client<action::ApproachCup>(node, "/withdraw_cup");
-  ASSERT_TRUE(manual->wait_for_action_server(2s));
-  action::ApproachCup::Goal request;
-  request.arm = "left";
-  request.cup_id = "cup";
-  request.execute = true;
-  auto accepted = manual->async_send_goal(request); wait(accepted);
-  ASSERT_TRUE(accepted.get());
-  auto result = manual->async_get_result(accepted.get()); wait(result);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
-  EXPECT_EQ(withdraw->runs, 1);
-  EXPECT_EQ(refine->runs, 0);
-  EXPECT_EQ(picks, 0);
-  EXPECT_TRUE(executor.executed.empty());
 }
 
 TEST_F(DemoTest, CupPickCanBeCancelledWithoutRepeatingRelease) {

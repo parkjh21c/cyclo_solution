@@ -110,8 +110,7 @@ void TaskManager::cancel_head() {
 bool TaskManager::waits_for_side(const std::string & stage) {
   // Stages that move the side arm or both arms start only after the side has arrived.
   // PICK_DYNAMIXEL moves only the right arm: it waits for a right side return (tick_demo).
-  return stage == "HANDOVER" || stage == "WITHDRAW_CUP" ||
-         stage == "PICK_CUP" || stage == "HANDOVER_CUP" || stage == "POUR_CUP" || stage == "HANDOVER_CUP_BACK" ||
+  return stage == "HANDOVER" || stage == "PICK_CUP" || stage == "HANDOVER_CUP" || stage == "POUR_CUP" || stage == "HANDOVER_CUP_BACK" ||
          stage == "INITIALIZE_ROBOT" || stage == "RETURN_INITIAL";
 }
 
@@ -239,7 +238,7 @@ bool TaskManager::side_blocks_cup(const std::string & name, const std::string & 
   if (!side_active()) return false;
   // Only one-arm cup actions on the other arm may run beside the side return.
   const bool one_arm = name == "/approach_cup" || name == "/refine_cup" || name == "/pick_cup" ||
-                       name == "/place_cup" || name == "/withdraw_cup";
+                       name == "/place_cup";
   return !one_arm || arm == "both" || arm == side_->active_arm();
 }
 

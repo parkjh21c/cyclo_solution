@@ -2,7 +2,6 @@
 #include "demo_1f/motions/pick/pick_cup_motion.hpp"
 #include "demo_1f/motions/place/approach_cup_motion.hpp"
 #include "demo_1f/motions/place/refine_cup_motion.hpp"
-#include "demo_1f/motions/place/withdraw_cup_motion.hpp"
 #include "demo_1f/motions/place/place_cup_motion.hpp"
 #include "demo_1f/motions/pour/cup_pour_motion.hpp"
 #include "demo_1f/motions/pour/pour_geometry.hpp"
@@ -708,7 +707,6 @@ protected:
         HeadCupTrackConfig{config.inner_radius, config.wall_thickness, config.max_position_error});
     motion = std::make_unique<ApproachCupMotion>(robot, config, *context, executor, scene);
     refinement = std::make_unique<RefineCupMotion>(robot, config, *context, executor, scene);
-    withdrawal = std::make_unique<WithdrawCupMotion>(robot, config, *context, executor, scene);
     broadcaster = std::make_unique<tf2_ros::StaticTransformBroadcaster>(node);
     ros.add_node(node);
     feedback();
@@ -936,7 +934,6 @@ protected:
   Scene scene;
   std::unique_ptr<ApproachCupMotion> motion;
   std::unique_ptr<RefineCupMotion> refinement;
-  std::unique_ptr<WithdrawCupMotion> withdrawal;
   std::unique_ptr<tf2_ros::StaticTransformBroadcaster> broadcaster;
   rclcpp::executors::SingleThreadedExecutor ros;
 };
@@ -1483,143 +1480,6 @@ TEST_F(ApproachFixture, RefinementStopsAfterReleaseWithoutWithdrawal) {
   refinement->tick();
   EXPECT_TRUE(refinement->result().sequence_completed) << refinement->result().detail;
   EXPECT_EQ(executor.steps.size(), 2u);
-}
-
-TEST_F(ApproachFixture, WithdrawalNeedsNoCupObservationAndKeepsGripperUnchanged) {
-  config.withdraw = {.17, .08};
-  tcp_for_refinement("left", .54, 0, .97);
-  std::string reason;
-  ASSERT_TRUE(withdrawal->start("left", "cup", reason, true));
-  withdrawal->tick();
-  ASSERT_EQ(executor.steps.size(), 1u);
-  EXPECT_EQ(executor.steps[0].name, "LIFT_FROM_CUP");
-  EXPECT_EQ(executor.steps[0].type, "linear");
-  EXPECT_NEAR(executor.steps[0].target[0], .54, 1e-9);
-  EXPECT_NEAR(executor.steps[0].target[2], 1.07, 1e-9);
-  EXPECT_DOUBLE_EQ(executor.steps[0].velocity_scale, config.withdraw.velocity);
-  EXPECT_DOUBLE_EQ(executor.steps[0].acceleration_scale, config.withdraw.acceleration);
-  EXPECT_FALSE(withdrawal->result().sequence_completed);
-  // The second target follows actual settled feedback, not the previous command.
-  complete();
-  tcp_for_refinement("left", .539, .001, 1.069);
-  withdrawal->tick();
-  ASSERT_EQ(executor.steps.size(), 2u);
-  EXPECT_EQ(executor.steps[1].name, "RETREAT_FROM_CUP");
-  EXPECT_DOUBLE_EQ(executor.steps[1].velocity_scale, config.withdraw.velocity);
-  EXPECT_DOUBLE_EQ(executor.steps[1].acceleration_scale, config.withdraw.acceleration);
-  EXPECT_EQ(executor.steps[1].type, "linear");
-  EXPECT_NEAR(executor.steps[1].target[0], .459, 1e-9);
-  EXPECT_NEAR(executor.steps[1].target[1], .001, 1e-9);
-  EXPECT_NEAR(executor.steps[1].target[2], 1.069, 1e-9);
-  EXPECT_NEAR(executor.steps[1].target[4], -std::sin(M_PI / 4), 1e-9);
-  EXPECT_FALSE(withdrawal->result().sequence_completed);
-  complete();
-  withdrawal->tick();
-  EXPECT_TRUE(withdrawal->result().sequence_completed) << withdrawal->result().detail;
-  EXPECT_TRUE(scene.scenes.empty());
-}
-
-TEST_F(ApproachFixture, WithdrawalPreviewNeverMovesOrChangesScene) {
-  tcp_for_refinement();
-  std::string reason;
-  ASSERT_TRUE(withdrawal->start("left", "cup", reason, false));
-  withdrawal->tick();
-  EXPECT_TRUE(withdrawal->result().sequence_completed);
-  EXPECT_NEAR(withdrawal->approach_target().pose.position.x, .42, 1e-9);
-  EXPECT_NEAR(withdrawal->approach_target().pose.position.z, 1.10, 1e-9);
-  EXPECT_TRUE(executor.steps.empty());
-  EXPECT_TRUE(scene.scenes.empty());
-}
-
-TEST_F(ApproachFixture, BothHandsWithdrawLeftThenRightWithoutGripperCommands) {
-  tcp_for_refinement("left", .54, .2, .97);
-  tcp_for_refinement("right", .55, -.2, .96);
-  std::string reason;
-  ASSERT_TRUE(withdrawal->start("both", "cup", reason, true));
-  withdrawal->tick();
-  complete();
-  withdrawal->tick();
-  complete();
-  withdrawal->tick(); // Left finished; yield before the right hand.
-  EXPECT_FALSE(withdrawal->result().sequence_completed);
-  ASSERT_EQ(executor.steps.size(), 2u);
-  withdrawal->tick();
-  complete();
-  withdrawal->tick();
-  complete();
-  withdrawal->tick();
-  ASSERT_EQ(executor.steps.size(), 4u);
-  const std::vector<std::string> arms{"left", "left", "right", "right"};
-  for (size_t i = 0; i < arms.size(); ++i) {
-    EXPECT_EQ(executor.steps[i].arm, arms[i]);
-    EXPECT_EQ(executor.steps[i].type, "linear");
-  }
-  EXPECT_NEAR(executor.steps[0].target[2], 1.07, 1e-9);
-  EXPECT_NEAR(executor.steps[1].target[0], .46, 1e-9);
-  EXPECT_NEAR(executor.steps[2].target[2], 1.06, 1e-9);
-  EXPECT_NEAR(executor.steps[3].target[0], .47, 1e-9);
-  EXPECT_TRUE(withdrawal->result().sequence_completed);
-  EXPECT_TRUE(scene.scenes.empty());
-}
-
-TEST_F(ApproachFixture, BothHandsWithdrawalRejectsPreviewWithoutMotion) {
-  std::string reason;
-  EXPECT_FALSE(withdrawal->start("both", "cup", reason, false));
-  EXPECT_FALSE(reason.empty());
-  EXPECT_TRUE(executor.steps.empty());
-}
-
-TEST_F(ApproachFixture, FailedOrCancelledWithdrawalNeverContinues) {
-  for (size_t failed_step : {1u, 2u}) {
-    for (bool cancel : {false, true}) {
-      executor.steps.clear();
-      tcp_for_refinement();
-      tcp_for_refinement("right");
-      std::string reason;
-      ASSERT_TRUE(withdrawal->start("both", "cup", reason, true));
-      withdrawal->tick();
-      if (failed_step == 2) {
-        tcp_for_refinement("left", .5, 0, 1.1);
-        complete();
-        withdrawal->tick();
-      }
-      ASSERT_EQ(executor.steps.size(), failed_step);
-      if (cancel) withdrawal->cancel();
-      else executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "withdrawal failed"};
-      withdrawal->tick();
-      EXPECT_EQ(executor.steps.size(), failed_step);
-      EXPECT_FALSE(withdrawal->result().sequence_completed);
-      EXPECT_EQ(withdrawal->result().state, cancel ? "CANCELLED" : "FAILED");
-    }
-  }
-}
-
-TEST_F(ApproachFixture, WithdrawalWithoutTcpDoesNotMove) {
-  std::string reason;
-  ASSERT_TRUE(withdrawal->start("left", "cup", reason, true));
-  withdrawal->tick();
-  EXPECT_EQ(withdrawal->result().code, "TCP_TF_MISSING");
-  EXPECT_TRUE(executor.steps.empty());
-}
-
-TEST_F(ApproachFixture, DownwardRetreatIsRejectedBeforeAnyWithdrawal) {
-  geometry_msgs::msg::TransformStamped tf;
-  tf.header.frame_id = robot.planning_frame;
-  tf.child_frame_id = robot.arms.at("left").tcp;
-  tf.header.stamp = node->now();
-  tf.transform.translation.z = 1;
-  tf.transform.rotation.x = 1; // +TCP Z points down.
-  tf.transform.rotation.w = 0;
-  broadcaster->sendTransform(tf);
-  for (int i = 0; i < 10; ++i) {
-    ros.spin_some();
-    std::this_thread::sleep_for(2ms);
-  }
-  std::string reason;
-  ASSERT_TRUE(withdrawal->start("left", "cup", reason, true));
-  withdrawal->tick();
-  EXPECT_EQ(withdrawal->result().code, "RETREAT_DIRECTION");
-  EXPECT_TRUE(executor.steps.empty());
 }
 
 TEST_F(ApproachFixture, SeventyFiveDegreeRimCanProduceCorrectionPreview) {

@@ -5,7 +5,6 @@
 #include "demo_1f/motions/initial/initial_pose_motion.hpp"
 #include "demo_1f/motions/place/approach_cup_motion.hpp"
 #include "demo_1f/motions/place/refine_cup_motion.hpp"
-#include "demo_1f/motions/place/withdraw_cup_motion.hpp"
 #include "demo_1f/motions/place/place_cup_motion.hpp"
 #include "demo_1f/runtime/config.hpp"
 #include "demo_1f/runtime/execution/head_commander.hpp"
@@ -76,8 +75,6 @@ int main(int argc, char ** argv) {
         config, approach_config, robot_context, trajectory_executor, approach_scene);
     demo_1f::RefineCupMotion refine_motion(
         config, approach_config, robot_context, trajectory_executor, approach_scene);
-    demo_1f::WithdrawCupMotion withdraw_motion(
-        config, approach_config, robot_context, trajectory_executor, approach_scene);
     const auto pick_config = demo_1f::load_pick_config(*node, speeds);
     demo_1f::PickCupMotion pick_motion(
         config, approach_config, pick_config, robot_context, trajectory_executor, approach_scene);
@@ -104,7 +101,6 @@ int main(int argc, char ** argv) {
         handover_motion,
         {{"/approach_cup", approach_motion},
             {"/refine_cup", refine_motion},
-            {"/withdraw_cup", withdraw_motion},
             {"/pick_cup", pick_motion},
             {"/handover_cup", cup_handover_motion},
             {"/pour_cup", cup_pour_motion},

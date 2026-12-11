@@ -52,7 +52,7 @@ struct ApproachConfig {
   double refine_speed{}, refine_acceleration{};
   double refine_correction_speed{}, refine_correction_acceleration{};
   double gripper_scale{}, gripper_acceleration{};
-  MotionScale withdraw;
+  MotionScale withdraw; // Unused: kept so pour_fixed settings still match; drop at the next regen.
   MotionScale view_line; // Cup view -> release LIN.
   MotionScale view_travel; // PTP to the cup view, holding the cell.
   std::string validate(const std::string & arm) const;

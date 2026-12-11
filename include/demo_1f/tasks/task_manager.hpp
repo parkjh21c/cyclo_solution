@@ -187,7 +187,6 @@ private:
   bool demo_stage_active_{false};
   bool demo_retry_wait_{false}, demo_resumable_{false}, demo_pick_only_{false};
   bool demo_initial_only_{false};
-  bool demo_withdraw_cup_{false}; // Old WITHDRAW_CUP stage between release and return.
   bool demo_blend_cup_{false};    // demo.blend_cup_lift_into_handover
   bool demo_cup_inserted_{false}; // PICK_CUP ran the handover path: HANDOVER_CUP starts at the grasp.
   void blend_cup_pick();          // PICK_CUP just started: hand it the handover's path.

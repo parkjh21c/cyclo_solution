@@ -29,7 +29,7 @@ bool is_cell_stage(const std::string & stage) {
 }
 
 bool is_cup_stage(const std::string & stage) {
-  return stage == "WITHDRAW_CUP" || stage == "PICK_CUP" || stage == "HANDOVER_CUP" ||
+  return stage == "PICK_CUP" || stage == "HANDOVER_CUP" ||
          stage == "POUR_CUP" || stage == "HANDOVER_CUP_BACK" || stage == "PLACE_CUP";
 }
 } // namespace
@@ -49,7 +49,6 @@ void TaskManager::setup_demo_server() {
   demo_max_retries_ = node_.declare_parameter<int>("demo.max_retries", 2);
   demo_retry_delay_ = node_.declare_parameter<double>("demo.retry_delay", 1.0);
   demo_pick_timeout_ = node_.declare_parameter<double>("demo.pick_timeout", 180.0);
-  demo_withdraw_cup_ = node_.declare_parameter<bool>("demo.withdraw_cup", false);
   demo_blend_cup_ = node_.declare_parameter<bool>("demo.blend_cup_lift_into_handover", false);
   demo_max_cell_rounds_ = node_.declare_parameter<int>("demo.max_cell_rounds", 10);
   demo_cells_per_basket_ = node_.declare_parameter<int>("demo.cells_per_basket", 0);
@@ -134,8 +133,7 @@ void TaskManager::setup_demo_server() {
                 (!demo_cup_module("/approach_cup") || !demo_cup_module("/refine_cup") ||
                     !demo_cup_module("/pick_cup") || !demo_cup_module("/handover_cup") ||
                     !demo_cup_module("/pour_cup") || !demo_cup_module("/handover_cup_back") ||
-                    !demo_cup_module("/place_cup") ||
-                    (demo_withdraw_cup_ && !demo_cup_module("/withdraw_cup"))))) {
+                    !demo_cup_module("/place_cup")))) {
           RCLCPP_WARN(node_.get_logger(),
               "Rejected demo: %s", reason.empty() ?
               "busy, backend unavailable, invalid command, or no safe resume checkpoint" : reason.c_str());
@@ -272,7 +270,7 @@ void TaskManager::start_demo_stage() {
   // Cup stage -> action and the hand that holds or takes the cup.
   static const std::map<std::string, std::pair<std::string, std::string>> cup_stages = {
       {"APPROACH_CUP", {"/approach_cup", "left"}}, {"REFINE_CUP", {"/refine_cup", "left"}},
-      {"WITHDRAW_CUP", {"/withdraw_cup", "both"}}, {"PICK_CUP", {"/pick_cup", "left"}},
+      {"PICK_CUP", {"/pick_cup", "left"}},
       {"HANDOVER_CUP", {"/handover_cup", "left"}}, {"POUR_CUP", {"/pour_cup", "right"}},
       {"HANDOVER_CUP_BACK", {"/handover_cup_back", "right"}}, {"PLACE_CUP", {"/place_cup", "left"}}};
   const auto stage = cup_stages.find(demo_stage_);
@@ -917,7 +915,7 @@ void TaskManager::decide_empty_basket(const std::string & pick_message) {
   demo_stage_active_ = false;
   forget_empty_grasps();
   demo_retries_ = 0;
-  enter_demo_stage(demo_withdraw_cup_ && demo_total_rounds_ >= 1 ? "WITHDRAW_CUP" : "PICK_CUP");
+  enter_demo_stage("PICK_CUP");
   context_.set_phase(demo_stage_, demo_completed_stage_);
   demo_detail_ = "Basket empty confirmed; starting " + demo_stage_;
 }
@@ -1143,7 +1141,7 @@ void TaskManager::tick_demo() {
           if (demo_cells_per_basket_ > 0 && demo_total_rounds_ >= demo_cells_per_basket_) {
             // Counted cells, no basket check: the cup section follows the last round.
             forget_empty_grasps();
-            enter_demo_stage(demo_withdraw_cup_ ? "WITHDRAW_CUP" : "PICK_CUP");
+            enter_demo_stage("PICK_CUP");
             RCLCPP_INFO(node_.get_logger(), "Basket check skipped: %d of %d cell rounds done",
                 demo_total_rounds_, demo_cells_per_basket_);
           } else if (demo_rounds_ >= demo_max_cell_rounds_) {
@@ -1153,8 +1151,7 @@ void TaskManager::tick_demo() {
                 "resume picks again with a new round count", true);
             return;
           }
-        } else if (demo_stage_ == "WITHDRAW_CUP") enter_demo_stage("PICK_CUP");
-        else if (demo_stage_ == "PICK_CUP") enter_demo_stage("HANDOVER_CUP");
+        } else if (demo_stage_ == "PICK_CUP") enter_demo_stage("HANDOVER_CUP");
         else if (demo_stage_ == "HANDOVER_CUP") enter_demo_stage("POUR_CUP");
         else if (demo_stage_ == "POUR_CUP") enter_demo_stage("HANDOVER_CUP_BACK");
         else if (demo_stage_ == "HANDOVER_CUP_BACK") enter_demo_stage("PLACE_CUP");
