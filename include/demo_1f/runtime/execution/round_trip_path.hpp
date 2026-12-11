@@ -9,7 +9,9 @@
 #include <vector>
 
 namespace demo_1f {
-// Only complete position/velocity/acceleration knots with quintic interpolation are supported.
+// Checks a planned or stored path (pour_fixed replay, check_pour_plans): complete, finite
+// position/velocity/acceleration knots, times increasing from zero, both ends at rest.
+// Named after the removed pour round trip, which introduced it.
 inline void validate_round_trip_path(
     const moveit_msgs::msg::RobotTrajectory & forward,
     const std::vector<std::string> & controlled) {
@@ -49,26 +51,5 @@ inline void validate_round_trip_path(
       }
     }
   }
-}
-
-inline moveit_msgs::msg::RobotTrajectory reverse_round_trip_path(
-    const moveit_msgs::msg::RobotTrajectory & forward,
-    const std::vector<std::string> & controlled) {
-  validate_round_trip_path(forward, controlled);
-  const auto nanos = [](const builtin_interfaces::msg::Duration & time) -> int64_t {
-    return int64_t(time.sec) * 1000000000LL + time.nanosec;
-  };
-  const auto total = nanos(forward.joint_trajectory.points.back().time_from_start);
-  auto backward = forward;
-  auto & result = backward.joint_trajectory;
-  result.header.stamp = builtin_interfaces::msg::Time{};
-  std::reverse(result.points.begin(), result.points.end());
-  for (auto & point : result.points) {
-    const int64_t time = total - nanos(point.time_from_start);
-    point.time_from_start.sec = static_cast<int32_t>(time / 1000000000LL);
-    point.time_from_start.nanosec = static_cast<uint32_t>(time % 1000000000LL);
-    for (auto & value : point.velocities) value = -value;
-  }
-  return backward;
 }
 } // namespace demo_1f

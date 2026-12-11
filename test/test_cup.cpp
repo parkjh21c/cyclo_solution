@@ -593,23 +593,9 @@ public:
     return false; // As before motion: the approach falls back to one step at a time.
   }
 
-  bool start_round_trip(const Step & tilt, const Step & hold, const Step & untilt) override {
-    round_steps = {tilt, hold, untilt};
-    round_trips.push_back(round_steps);
-    round_index = 0;
-    round_active = true;
-    return start(tilt);
-  }
-
   void succeed_step() {
     const auto completed = steps.back().name;
-    if (round_active && ++round_index < round_steps.size()) {
-      start(round_steps[round_index]);
-      current.last_completed_step = completed;
-    } else {
-      round_active = false;
-      current = {ExecutionState::Succeeded, {}, {}, completed, completed};
-    }
+    current = {ExecutionState::Succeeded, {}, {}, completed, completed};
   }
 
   void tick() override { ++ticks; }
@@ -641,10 +627,6 @@ public:
   ExecutionResult current;
   std::vector<Step> steps;
   std::vector<std::vector<Step>> continuous;
-  std::vector<Step> round_steps;
-  std::vector<std::vector<Step>> round_trips;
-  size_t round_index{0};
-  bool round_active{false};
 };
 
 class Scene : public ApproachScenePort {
@@ -4758,7 +4740,6 @@ TEST_F(CupSweepFixture, SweepsAsOneChainThenHoldsLiftsAndReturns) {
   ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
   run(pour);
   ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  EXPECT_TRUE(executor.round_trips.empty());
   ASSERT_EQ(executor.continuous.size(), 1u);
   ASSERT_EQ(executor.continuous[0].size(), 4u);
   EXPECT_EQ(names(), (std::vector<std::string>{"pour_above", "pour_tilt", "pour_lower",

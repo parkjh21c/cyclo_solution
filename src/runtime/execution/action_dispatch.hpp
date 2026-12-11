@@ -31,11 +31,7 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
           if (op->stored) op->stored_goal_rejected = true;
           op->action_terminal = true;
           if (!op->cancel_requested) {
-            if (op->round_trip && op->round_trip->execution_requested) {
-              cancel("GOAL_REJECTED", op->step.name + ": Remote goal rejected");
-            } else {
-              op->result = {ExecutionState::Failed, "GOAL_REJECTED", "Remote goal rejected"};
-            }
+            op->result = {ExecutionState::Failed, "GOAL_REJECTED", "Remote goal rejected"};
           }
           return;
         }
@@ -63,58 +59,17 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
         const auto detail = response.result ? error(*response.result) : "Missing action result";
         op->action_success =
             response.code == rclcpp_action::ResultCode::SUCCEEDED && detail.empty();
-        if constexpr (std::is_same_v<Action, Execute>) {
-          if (op->round_trip) {
-            op->round_trip->execution_result_at = Clock::now();
-            RCLCPP_INFO(node_.get_logger(), "round trip: %s execution result after %.3f s, "
-                "success=%s", op->step.name.c_str(), elapsed(op->round_trip->phase_started),
-                op->action_success ? "true" : "false");
-          }
-        }
         if (!op->cancel_requested && op->action_success && on_success &&
             op->result.state == ExecutionState::Running) {
           try {
             on_success(*response.result);
           } catch (const std::exception & error) {
-            if (op->round_trip) {
-              fail_round_trip(op, "ROUND_TRIP_PREPARATION_FAILED", error.what());
-            } else {
-              op->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
-            }
+            op->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
           }
           return;
         }
         if (!op->cancel_requested && !op->action_success) {
           std::string message = detail.empty() ? "Action did not succeed" : detail;
-          if (op->round_trip) {
-            if (round_trip_timed_out(op)) return;
-            if constexpr (std::is_same_v<Action, Move>) {
-              using Codes = moveit_msgs::msg::MoveItErrorCodes;
-              const int code = response.result ? response.result->error_code.val : 0;
-              const bool planning_failure = (planning_only && code == Codes::FAILURE) ||
-                  code == Codes::PLANNING_FAILED ||
-                  code == Codes::INVALID_MOTION_PLAN || code == Codes::NO_IK_SOLUTION ||
-                  code == Codes::TIMED_OUT || code == Codes::GOAL_STATE_INVALID ||
-                  code == Codes::START_STATE_IN_COLLISION ||
-                  code == Codes::START_STATE_VIOLATES_PATH_CONSTRAINTS ||
-                  code == Codes::GOAL_IN_COLLISION || code == Codes::GOAL_CONSTRAINTS_VIOLATED ||
-                  code == Codes::GOAL_VIOLATES_PATH_CONSTRAINTS;
-              const bool no_execution = response.result &&
-                  response.result->executed_trajectory.joint_trajectory.points.empty() &&
-                  response.result->executed_trajectory.multi_dof_joint_trajectory.points.empty();
-              if (response.result && !no_execution) {
-                cancel("ROBOT_STATE_INVALID", op->step.name +
-                    ": Unexpected execution in a plan-only failure; " + message);
-                return;
-              }
-              fail_round_trip(op, "ROUND_TRIP_PLAN_FAILED", message,
-                  planning_failure && no_execution &&
-                      response.code != rclcpp_action::ResultCode::CANCELED);
-            } else {
-              cancel("EXECUTION_FAILED", op->step.name + ": " + message);
-            }
-            return;
-          }
           if constexpr (std::is_same_v<Action, Move>) {
             // A joint step with a planner fallback may plan again instead of failing here.
             if (response.result && replan_with_fallback(op, *response.result, message)) {
@@ -149,7 +104,6 @@ void TrajectoryExecutor::dispatch(const typename rclcpp_action::Client<Action>::
         }
       };
   if constexpr (std::is_same_v<Action, Execute>) {
-    if (op->round_trip) op->round_trip->execution_requested = true;
     if (op->stored) op->stored_execution_requested = true;
   }
   client->async_send_goal(goal, options);

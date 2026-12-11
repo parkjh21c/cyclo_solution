@@ -351,7 +351,7 @@ bool TrajectoryExecutor::start_side(const std::vector<Step> & steps) {
   }
   if (op && op->result.state == ExecutionState::Running) {
     const auto & step = op->step;
-    if (op->round_trip || !op->paired_steps.empty() || !op->steps.empty() ||
+    if (!op->paired_steps.empty() || !op->steps.empty() ||
         step.type == "dual_joint" || step.type == "dual_joint_gripper" ||
         step.type == "joint_group" || step.type == "joint_gripper" || step.arm == side->arm) {
       return refuse("SIDE_ARM_BUSY", "Main operation uses the " + side->arm + " arm: " + step.name);

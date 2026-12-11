@@ -18,7 +18,6 @@ handover_demo:
     settle_time: 0.25  # stop/cancel confirmation, gripper goal time tolerance, wheels
     arm_settle_time: 0.1  # normal arm step completion (2026-11-26: was settle_time 0.25)
     stopped_velocity: 0.05  # the wrist read 0.031-0.032 rad/s after PICK_DYNAMIXEL and HANDOVER refused to start
-    round_trip_wheel_velocity: 0.05  # pour round trip wheels only; 0 inherits stopped_velocity
     cancel_timeout: 5.0
     gripper_stop_mode: position_window
     require_passive_gripper_stationary: false

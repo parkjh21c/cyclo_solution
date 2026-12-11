@@ -26,7 +26,6 @@ public:
   std::optional<std::vector<double>> planned_step_end(
       const std::string & step, const std::string & arm) const override;
   bool start_paired(const Step & pose, const std::vector<Step> & other_arm) override;
-  bool start_round_trip(const Step & tilt, const Step & hold, const Step & untilt) override;
   void tick() override;
   void cancel(
       const std::string & code = "CANCELLED", const std::string & reason = "Cancelled") override;
@@ -46,27 +45,6 @@ private:
   using Move = moveit_msgs::action::MoveGroup;
   using Joint = control_msgs::action::FollowJointTrajectory;
   using Execute = moveit_msgs::action::ExecuteTrajectory;
-
-  enum class RoundPhase { Planning, Validating, Tilt, Hold, ReturnValidating, Untilt };
-  enum class RoundStateIssue { None, Feedback, Position, JointState, WheelVelocity };
-  struct RoundTrip {
-    Step tilt, hold, untilt;
-    RoundPhase phase{RoundPhase::Planning};
-    TimePoint started{Clock::now()}, phase_started{Clock::now()};
-    double timeout{0};
-    bool execution_requested{false};
-    bool retryable{false};
-    std::string last_completed;
-    moveit_msgs::msg::RobotTrajectory forward, backward;
-    std::optional<TimePoint> execution_result_at;
-    std::optional<TimePoint> wheel_settle_started, wheel_stable_since;
-    // Largest wheel |velocity| and |position - initial| seen during one tilt/untilt execution.
-    double wheel_peak_velocity{0}, wheel_peak_offset{0};
-    std::string wheel_peak_velocity_joint, wheel_peak_offset_joint;
-    bool wheel_peaks_pending{false};
-    bool total_logged{false};
-    std::map<std::string, double> initial_positions, scene_positions;
-  };
 
   struct PairOutcome {
     std::string collision; // Empty: every pair is collision-free.
@@ -155,7 +133,6 @@ private:
     // start_paired: the other arm's joint steps joined to the planned pose path before smoothing.
     std::vector<Step> paired_steps;
     std::string paired_log; // "paired approach: left N pts, right M pts"
-    std::optional<RoundTrip> round_trip;
     size_t action_generation{0};
     bool side_linked{false};   // Ran while a side operation was live.
     bool side_notified{false}; // Its failure already cancelled the side.
@@ -166,19 +143,6 @@ private:
     std::map<std::string, double> start_overrides, expected_start;
     std::string scene_fingerprint; // Scene the ahead path was planned and checked in.
   };
-
-  void round_trip_scene(const std::shared_ptr<Operation> & op,
-      const moveit_msgs::msg::PlanningScene & message, bool prepare_execution);
-  void accept_round_trip_plan(const std::shared_ptr<Operation> & op, const Move::Result & result);
-  void tick_round_trip(const std::shared_ptr<Operation> & op);
-  bool round_trip_timed_out(const std::shared_ptr<Operation> & op);
-  void send_round_trip_path(const std::shared_ptr<Operation> & op, SmoothPath path);
-  bool round_trip_start_matches(const Operation & op, bool check_active,
-      bool returning, std::string & reason, RoundStateIssue * issue = nullptr) const;
-  void fail_round_trip(const std::shared_ptr<Operation> & op, const std::string & code,
-      const std::string & detail, bool retryable = false);
-  void sample_wheel_peaks(Operation & op) const;
-  void log_wheel_peaks(Operation & op) const;
 
   void send_move(const std::shared_ptr<Operation> & op, bool plan_only = false);
   // True: replanned with the step's fallback planner; false: failure stands (history in detail).

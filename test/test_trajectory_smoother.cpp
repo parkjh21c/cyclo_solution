@@ -617,43 +617,6 @@ moveit_msgs::msg::RobotTrajectory round_trip_knots() {
   return trajectory;
 }
 
-TEST(RoundTripPath, ReversesNonuniformNanosecondTimesAndDerivatives) {
-  const auto forward = round_trip_knots();
-  const auto backward = reverse_round_trip_path(forward, {"j2", "j1"});
-  const auto & a = forward.joint_trajectory;
-  const auto & b = backward.joint_trajectory;
-  EXPECT_EQ(b.joint_names, a.joint_names);
-  EXPECT_EQ(b.header.stamp.sec, 0);
-  EXPECT_EQ(b.header.stamp.nanosec, 0u);
-  ASSERT_EQ(b.points.size(), a.points.size());
-  const auto total = rclcpp::Duration(a.points.back().time_from_start).nanoseconds();
-  for (size_t i = 0; i < a.points.size(); ++i) {
-    const auto & original = a.points[a.points.size() - 1 - i];
-    EXPECT_EQ(b.points[i].positions, original.positions);
-    EXPECT_EQ(b.points[i].accelerations, original.accelerations);
-    EXPECT_TRUE(b.points[i].effort.empty());
-    EXPECT_EQ(rclcpp::Duration(b.points[i].time_from_start).nanoseconds(),
-        total - rclcpp::Duration(original.time_from_start).nanoseconds());
-    for (size_t j = 0; j < a.joint_names.size(); ++j) {
-      EXPECT_EQ(b.points[i].velocities[j], -original.velocities[j]);
-    }
-    if (i > 0) {
-      EXPECT_GT(rclcpp::Duration(b.points[i].time_from_start).nanoseconds(),
-          rclcpp::Duration(b.points[i - 1].time_from_start).nanoseconds());
-    }
-  }
-  EXPECT_EQ(rclcpp::Duration(b.points.front().time_from_start).nanoseconds(), 0);
-  EXPECT_EQ(rclcpp::Duration(b.points.back().time_from_start).nanoseconds(), total);
-  EXPECT_EQ(b.points.back().positions, a.points.front().positions);
-}
-
-TEST(RoundTripPath, ReversingTwiceRestoresEveryKnot) {
-  const auto original = round_trip_knots();
-  const auto back = reverse_round_trip_path(original, {"j1", "j2"});
-  const auto restored = reverse_round_trip_path(back, {"j1", "j2"});
-  EXPECT_EQ(restored.joint_trajectory.points, original.joint_trajectory.points);
-}
-
 TEST(RoundTripPath, RejectsUnsupportedOrMalformedResponses) {
   for (int defect = 0; defect < 18; ++defect) {
     auto invalid = round_trip_knots();
@@ -678,8 +641,9 @@ TEST(RoundTripPath, RejectsUnsupportedOrMalformedResponses) {
       case 16: joints.points[1].time_from_start.nanosec = 1000000000u; break;
       case 17: invalid.multi_dof_joint_trajectory.joint_names = {"floating"}; break;
     }
-    EXPECT_THROW(reverse_round_trip_path(invalid, {"j1", "j2"}), std::runtime_error) << defect;
+    EXPECT_THROW(validate_round_trip_path(invalid, {"j1", "j2"}), std::runtime_error) << defect;
   }
+  EXPECT_NO_THROW(validate_round_trip_path(round_trip_knots(), {"j2", "j1"}));
 }
 TEST_F(SmootherTest, DenseSingleArmLinUsesTheSameTimingAsItsCollinearEndpoints) {
   first.type = "linear";

@@ -67,8 +67,6 @@ add_library(
   src/runtime/state/joint_feedback.cpp
   src/runtime/state/transforms.cpp
   src/runtime/execution/trajectory_executor.cpp
-  src/runtime/execution/round_trip.cpp
-  src/runtime/execution/round_trip_collision.cpp
   src/runtime/execution/path_preparation.cpp
   src/runtime/execution/prepared_sequence.cpp
   src/runtime/execution/moveit_goal.cpp
@@ -259,8 +257,7 @@ if(BUILD_TESTING)
     "RMW_IMPLEMENTATION=rmw_fastrtps_cpp;ROS_DOMAIN_ID=152;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
   ament_add_gtest(test_start_state_bounds test/test_start_state_bounds.cpp TIMEOUT 30)
   target_link_libraries(test_start_state_bounds demo_start_state_adapter)
-  ament_add_gtest(test_trajectory_smoother test/test_trajectory_smoother.cpp
-                  test/test_round_trip_collision.cpp TIMEOUT 90)
+  ament_add_gtest(test_trajectory_smoother test/test_trajectory_smoother.cpp TIMEOUT 90)
   target_link_libraries(test_trajectory_smoother demo_runtime)
   ament_target_dependencies(test_start_state_bounds moveit_core rclcpp)
   # This is an offline RobotModel test. Avoid the base image's Zenoh logger

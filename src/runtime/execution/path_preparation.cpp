@@ -346,10 +346,6 @@ void TrajectoryExecutor::request_scene(
         }
         try {
           const auto scene = future.get()->scene;
-          if (op->round_trip) {
-            round_trip_scene(op, scene, prepare_execution);
-            return;
-          }
           if (op->steps.empty() && op->step.type == "gripper") {
             prepare_path(op, scene);
             return;
@@ -395,11 +391,7 @@ void TrajectoryExecutor::request_scene(
           op->planned_start.is_diff = false;
           send_move(op, true);
         } catch (const std::exception & error) {
-          if (op->round_trip) {
-            fail_round_trip(op, "SCENE_UNAVAILABLE", error.what());
-          } else {
-            op->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
-          }
+          op->result = {ExecutionState::Failed, "PATH_PREPARATION_FAILED", error.what()};
         }
       });
 }
