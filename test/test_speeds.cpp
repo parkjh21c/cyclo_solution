@@ -103,7 +103,6 @@ void check_demo_scales(double multiplier) {
   expect_scale({approach.refine_correction_speed, approach.refine_correction_acceleration},
       {.20, .12}, multiplier);
   expect_scale({approach.gripper_scale, approach.gripper_acceleration}, {1.0, 1.0}, multiplier);
-  expect_scale(approach.withdraw, {.20, .05}, multiplier);
   expect_scale(approach.view_line, {.20, .10}, multiplier);
   expect_scale(approach.view_travel, {.35, .25}, multiplier);
   expect_scale({pick.speed, pick.acceleration}, {.35, .7}, multiplier);
@@ -113,7 +112,6 @@ void check_demo_scales(double multiplier) {
   expect_scale(pick.place_linear, {.14, .035}, multiplier);
   expect_scale({pour.ptp_speed, pour.ptp_acceleration}, {.4, .4}, multiplier);
   expect_scale(pour.return_scale, {.4, .4}, multiplier);
-  expect_scale({pour.lin_speed, pour.lin_acceleration}, {.08, .02}, multiplier);
   expect_scale({pour.tilt_speed, pour.tilt_acceleration}, {.5, .25}, multiplier);
   expect_scale({pour.sweep_speed, pour.sweep_acceleration}, {.3, .15}, multiplier);
   expect_scale({pour.sweep_tilt_speed, pour.sweep_tilt_acceleration}, {1.0, .5}, multiplier);

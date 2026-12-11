@@ -8,7 +8,7 @@ namespace demo_1f {
 std::vector<Step> pour_sweep_steps(const PourSweepPlan & plan, size_t angle_index,
     const PourConfig & config, const std::string & arm, const std::string & frame);
 
-// Pour over the measured basket: executor round trip, or (sweep) a tilt+sweep LIN chain.
+// Pour over the measured basket: a tilt+sweep LIN chain (or the stored pour_fixed trajectory).
 class CupPourMotion final : public CupMotion {
 public:
   CupPourMotion(const Config & robot,
@@ -46,10 +46,9 @@ private:
   }
 
   struct Parts {
-    MotionSequence before, after; // Approach; optional raise and final return.
-    std::vector<MotionSequence> tilts; // pour_tilt at angle_deg, then each fallback angle.
-    std::vector<double> angles;
-    Step hold, untilt, back;
+    MotionSequence before;        // pour_above.
+    std::vector<double> angles;   // Per chain: end angle, for retry notes and the result.
+    Step hold, back;
     // Sweep, per end angle: joint-line tilt chain, then the slower all-LIN chain.
     std::vector<std::vector<Step>> chains;
     std::vector<std::string> kinds;        // Per chain: which tilt it uses, for retry notes.
@@ -69,7 +68,6 @@ private:
       std::string & reason) const;
   void start_after();
   bool run(const MotionSequence & part);
-  bool run_round_trip();
   bool run_chain(const std::vector<Step> & steps);
   bool start_fixed(std::string & reason);
   void fallback_fixed(const std::string & reason);
@@ -90,7 +88,7 @@ private:
   bool fixed_load_warned_{false};
   double fixed_speed_scale_{1}, fixed_basket_distance_{0};
   Parts parts_;
-  enum class Stage { Idle, Fixed, Before, Tilt, Chain, After, Lift, Rescue } stage_{Stage::Idle};
+  enum class Stage { Idle, Fixed, Before, Chain, After, Lift, Rescue } stage_{Stage::Idle};
   size_t tilt_{0};
   std::vector<double> guard_joints_; // Arm joints before the motion arm_unmoved() guards.
   std::string retries_;

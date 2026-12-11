@@ -1,10 +1,9 @@
 ## 전체 데모: 다이나믹셀 픽 → 핸드오버 → 컵에 놓기 → 컵 잡기 → 붓기 → 컵 제자리
 
-TaskManager가 전체 순서와 제한된 자동 재시도·취소·재개를 관리합니다.
-전체 실행 순서는 초기 자세 → 셀 픽 → 오른손에서 왼손으로 핸드오버(끝에 오른팔 초기 자세) → 컵 접근 →
-보정·놓기 → 왼손 컵 잡기(`PICK_CUP`) → 컵 왼손→오른손(`HANDOVER_CUP`) → 바구니에 붓기(`POUR_CUP`) →
-컵 오른손→왼손(`HANDOVER_CUP_BACK`) → 컵을 집은 자리에 내려놓기(`PLACE_CUP`) → 양팔 초기 자세(`RETURN_INITIAL`)입니다.
-놓기 직후 초기 자세로 돌아가지 않고, 시작 때 저장한 손목 컵 위치로 바로 컵을 잡습니다.
+TaskManager가 전체 순서와 제한된 자동 재시도·취소·재개를 관리합니다.   
+- **전체 실행 순서**   
+ 초기 자세 → 셀 픽 → 오른손에서 왼손으로 핸드오버(끝에 오른팔 초기 자세) → 컵 접근 → 보정·놓기 → 왼손 컵 잡기(`PICK_CUP`) → 컵 왼손→오른손(`HANDOVER_CUP`) → 바구니에 붓기(`POUR_CUP`) → 컵 오른손→왼손(`HANDOVER_CUP_BACK`) → 컵을 집은 자리에 내려놓기(`PLACE_CUP`) → 양팔 초기 자세(`RETURN_INITIAL`)
+
 셀 픽 리프트 중 핸드오버 첫 구간을 미리 준비하고, 맞지 않으면 기존 경로로 준비합니다(로그 `Prepared ahead`).
 컵 단계(`HANDOVER_CUP` 이후)는 자동 재시도하지 않습니다. 실패하면 그 자리에서 멈추고 재개(`r`)도 막힙니다.
 이어서 하려면 메뉴 `7`/`8`/`9`/`0`으로 남은 동작을 실행합니다. 한쪽 팔이 초기 자세에 있으면 그 팔의 손목
@@ -123,7 +122,7 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
   `approach.refine_observe: false`(현재 설정)이면 관측·보정 없이 접근 위치에서 바로 엽니다.
 - `/pick_cup`: 그리퍼 열기 → 파지 전 위치 → 수평 직선 삽입 → 닫기 → 컵 attach → 들어 올린 채 정지.
 - `/handover_cup`: 왼손이 든 컵을 오른손으로 넘김. 오른손이 컵을 든 채 정지 (메뉴 `7`).
-- `/pour_cup`: 오른손이 든 컵을 바구니 위에서 95°로 기울인 뒤 로봇 오른쪽으로 이동하며 125°까지 붓고, 들어 올리며 세운 뒤 넘김 자세로 복귀 (메뉴 `8`, `pour.sweep_enabled: false`면 이전 왕복 붓기).
+- `/pour_cup`: 오른손이 든 컵을 바구니 위에서 95°로 기울인 뒤 로봇 오른쪽으로 이동하며 125°까지 붓고, 들어 올리며 세운 뒤 넘김 자세로 복귀 (메뉴 `8`).
 - `/handover_cup_back`: 오른손이 든 컵을 왼손으로 넘기고 오른팔은 초기 자세로 (메뉴 `9`).
 - `/place_cup`: 왼손이 컵을 집었던 자리에 다시 세우고 열린 손을 뺀 채 정지 (메뉴 `0`).
   `demo.independent_return: true`이면 오른팔은 동시에 `approach.place_return_sequence`(`cup_right_return`,
@@ -147,7 +146,7 @@ ROS 2 Jazzy 데모. 핸드오버, 셀 놓기, 컵 파지 전 접근을 각각 �
 MoveIt이 직접 실행하는 Pilz 단계는 궤적이 발행되지 않아 시간만 남습니다.
 배율을 높일 때도 컵 집기·보정·붓기의 기존 단계별 설정 검사가 적용됩니다.
 2026-12-01부터 `speeds.override`는 1.8이며, 이를 위해 메뉴별 속도 상한(보정 0.36/0.27, 관찰 기울기 0.18, 컵 집기 PTP 0.72,
-넣기·내려놓기 0.36, 들기 0.9/1.0, 붓기 PTP·복귀 0.9, 왕복 LIN 0.54)을 override 이전 상한의 1.8배(`speeds.hpp`의 `kMenuCapOverride`)로 올렸습니다.
+넣기·내려놓기 0.36, 들기 0.9/1.0, 붓기 PTP·복귀 0.9)을 override 이전 상한의 1.8배(`speeds.hpp`의 `kMenuCapOverride`)로 올렸습니다.
 override를 이보다 크게 올리려면 이 상수도 함께 올려야 합니다.
 
 로봇·카메라 bringup과 Zenoh router는 기존 컨테이너에서 실행합니다.
@@ -359,22 +358,6 @@ bash /home/robotis/demo_1f/scripts/run_actions.sh
 # 컨테이너 안
 ros2 run demo_1f action_runner.py
 ```
-
-| 입력 | 동작 |
-|---|---|
-| `d` | 전체 데모: 시작 자세 → 오른손 셀 픽 → 오른손→왼손 핸드오버 → 왼손 컵 접근·보정·놓기 → 왼손 컵 잡기 |
-| `1` | 시작 자세; 양손 열기 및 양팔·리프트·헤드 이동 |
-| `2` | 현재 자세에서 오른손 셀 픽; 초기 자세 이동 없음 |
-| `3` | 오른손→왼손 핸드오버 |
-| `4` | 저장된 헤드캠 컵 위치로 왼손 접근 |
-| `5` | 왼손 손목 보정·셀 놓기 |
-| `6` | 왼손 컵 잡기; 옆에서 삽입 → 닫기 → 들어 올린 채 정지 |
-| `l` | 반복 데모: `d`를 계속 반복; 0번 뒤 시작 자세 없이 왼팔 복귀(`place_left_return`)와 동시에 다음 셀 픽 (픽 관찰·계획은 0번 중에 미리), 왼팔 복귀가 움직이기 전에 거절되면 그 바퀴만 시작 자세 |
-| `s` | 반복 데모를 이번 바퀴가 시작 자세로 돌아온 뒤 정지 (`/handover_demo/stop_after_cycle`) |
-| `r` | 저장된 실패 단계 재개; 반복 데모는 재개 후에도 계속 반복 |
-| `c` | 이 실행기에서 보낸 액션 취소; 최종 정지 결과 대기 |
-| `p` | 서버·로봇 상태 확인 |
-| `q` / Ctrl+C | 진행 중 액션 취소 후 실행기 종료 |
 
 번호가 이전 메뉴와 다릅니다. 예전 `i/k/g`, `0/7/8/9/10/11`, 방향 선택,
 준비 자세, 미리보기 및 서버 시작 `s`는 실행기에서 제거했습니다.
@@ -709,54 +692,6 @@ python3 scripts/generate_cup_handover_targets.py CUP_X CUP_Y RIM_Z --output /tmp
 출력 YAML의 `motion_sequences` 항목을 `handover.yaml`에 합칩니다. 넘김 지점(base_link x 0.38, y 0.0,
 컵 바닥 z 0.88), 오른손은 바닥 + 12cm 높이 수평, 왼손은 −90° 방향·15° 기울임·7.5cm 높이입니다.
 `scripts/cup_layout_check.py`는 후보 배치의 도달·충돌을 읽기 전용으로 검사합니다.
-
-## Cup pickup approach
-
-Cup pickup runs from runner menu `6` and as the `/run_demo` stage `PICK_CUP` (right after release; the cup routine follows).
-
-`/pick_cup` uses `demo_1f/action/ApproachCup` (`arm: left`,
-`cup_id: cup`, `execute: true`). Both arms are supported through the action API.
-Approach infers cup bottom from head BODY midpoint minus half configured cup height.
-The hand heading is fixed by `approach_yaw_deg` (robot +X = 0, left +) and the fingers tilt
-down by `approach_pitch_deg` (15°); the jaws stay horizontal. The heading does not depend on
-the start pose, so the grasp is the same from the initial pose or right after release.
-A level hand (0°) hit the left arm reach limit at grasp height; the 2026-11-10 IK sweep
-passed every yaw from -45° to +30° at 10° and 20° tilt, for insert depths up to 4 cm.
-The pad center targets the cup axis at bottom + 7.5 cm; the pregrasp is 12 cm behind it,
-horizontally along the heading.
-The TCP/pad offset is -3 cm (initial URDF estimate, not calibrated).
-`PICK_PREGRASP` is one Pilz PTP (nearest IK solution, joint-space interpolation, no wide
-arm swings). If it fails before the arm moves (joints within `continuous_start_tolerance`),
-`PICK_CLEAR` (PTP to `clear_height` above the rim, straight over the pregrasp) and
-`PICK_LOWER` (LIN straight down) are used instead. If those fail too, the result message
-also carries the direct PTP error.
-
-After the pregrasp, the hand moves horizontally with Pilz LIN (`PICK_INSERT`),
-keeping the measured arrival orientation. The target uses the measured heading, so the
-pad center ends `insert_depth` (2.5 cm) past the cup axis, toward the palm, at bottom + 7.5 cm.
-About 2.7 cm the palm (`rh_p12_rn_base`) touches the 5 cm cup model (checked 2026-11-10). Only this hand's finger links
-(`r1/r2/l1/l2`) may touch `demo_place_cup` during insertion; the palm stays checked.
-`PICK_CLOSE` commands `close_target` with `gripper_wait_only` (grasp not verified).
-`PICK_ATTACH` moves `demo_place_cup` from the world to the TCP link (fingers and palm as
-touch links) and allows cup/`demo_pick_table` contact. `PICK_LIFT` raises the TCP by
-`lift_height` (4 cm, same orientation): a Pilz PTP endpoint run as a straight joint line whose
-TCP must stay within `insert_line_tolerance` of the vertical line. The joint line uses
-`speeds.cup_pick.lift` (0.42/0.56). If rejected before motion, it
-falls back to Pilz LIN with `speeds.cup_pick.insert` (2026-11-26: LIN once failed on a joint acceleration limit). The action
-finishes holding the cup. In the demo (`demo.blend_cup_lift_into_handover`) the lift does not
-stop: it runs on into the cup handover's `cup_ready` + right insert as one path
-(`docs/cup_pick_handover.md`).
-While the cup stays attached, a new `/pick_cup` or `/approach_cup` scene fails with
-`OBJECT_ALREADY_HELD`. The initial pose stage detaches and deletes it before opening the grippers.
-Set `pick.stop_at_pregrasp: true` to stop before contact as before.
-`/pick_cup_refine` and menu entries 12/13 have been removed.
-Head BODY perception, handover and wrist RIM refinement for cell placement are unchanged.
-
-```bash
-ros2 action send_goal /pick_cup demo_1f/action/ApproachCup \
-  '{arm: left, cup_id: cup, execute: false}' --feedback
-```
-
 
 손목 림 인식은 45mm 연장 그리퍼의 현재 관찰 영상에 맞춰 왼손 depth의
 22cm 미만 영역(그리퍼·셀)을 제외합니다. 그리퍼 사이 배경은 정규화 사각형

@@ -71,7 +71,6 @@ handover_demo:
         refine_pitch: {velocity: 0.06, acceleration: 0.015} # 5/d/l wrist observation pitch.
         refine_correction: {velocity: 0.2, acceleration: 0.12} # 5/d/l wrist correction.
         gripper: {velocity: 1.0, acceleration: 1.0} # 5/6/0/d/l release, pre-open and close.
-        withdraw: {velocity: 0.2, acceleration: 0.05} # Unused (WITHDRAW_CUP removed); kept so pour_fixed settings match, drop at the next regen.
         view_line: {velocity: 0.2, acceleration: 0.1} # 4/d/l cup view -> release LIN (approach.cup_view on).
         view_travel: {velocity: 0.35, acceleration: 0.25} # 4/d/l PTP to the cup view holding the cell (travel 0.4/0.4 shook one out, 2026-12-10).
       cup_pick:
@@ -79,12 +78,11 @@ handover_demo:
         insert: {velocity: 0.14, acceleration: 0.07} # 6/d/l insert, clear descent and LIN lift fallback (was 0.1/0.05; acceleration originally velocity / 4).
         lift: {velocity: 0.42, acceleration: 0.56} # 6/d/l joint-line lift (was 0.3/0.4; 0.1/0.05 took 4.3 s for 4 cm, 2026-11-26).
       pour:
-        above: {velocity: 0.4, acceleration: 0.4} # 8/d/l pour_above PTP in both modes.
-        return: {velocity: 0.4, acceleration: 0.4} # 8/d/l pour_return joint PTP in both modes.
+        above: {velocity: 0.4, acceleration: 0.4} # 8/d/l pour_above PTP
+        return: {velocity: 0.4, acceleration: 0.4} # 8/d/l pour_return joint PTP
         sweep_tilt_lift_mid: {velocity: 1.0, acceleration: 0.5} # 8/d/l sweep pour_tilt (including LIN fallback) and joint-line pour_lift_mid; dense LIN knots were slow.
         sweep_lin: {velocity: 0.3, acceleration: 0.15} # 8/d/l sweep pour_lower, pour_sweep_mid and pour_sweep LIN.
-        tilt_lift_lin: {velocity: 0.5, acceleration: 0.25} # 8/d/l sweep pour_lift and pour_lift_mid LIN fallback; round-trip tilt and exact reversed tilt.
-        round_trip_lower_raise: {velocity: 0.08, acceleration: 0.02} # 8/d/l round-trip pour_lower and pour_raise; acceleration was one quarter of velocity.
+        tilt_lift_lin: {velocity: 0.5, acceleration: 0.25} # 8/d/l sweep pour_lift and pour_lift_mid LIN fallback
       place:
         carry: {velocity: 0.3, acceleration: 0.3} # 0/d/l PLACE_CARRY.
         lower_retreat: {velocity: 0.14, acceleration: 0.035} # 0/d/l PLACE_LOWER and PLACE_RETREAT LIN; acceleration was one quarter of the insert velocity.

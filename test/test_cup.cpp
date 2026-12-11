@@ -42,7 +42,6 @@ ApproachConfig test_approach_config() {
   c.refine_correction_speed = .20;
   c.refine_correction_acceleration = .12;
   c.gripper_scale = c.gripper_acceleration = .15;
-  c.withdraw = {.20, .05};
   c.view_travel = {.15, .1};
   return c;
 }
@@ -64,8 +63,6 @@ PourConfig test_pour_config() {
   PourConfig c;
   c.ptp_speed = c.ptp_acceleration = .4;
   c.return_scale = {.4, .4};
-  c.lin_speed = .08;
-  c.lin_acceleration = .02;
   c.tilt_speed = .6;
   c.tilt_acceleration = .3;
   c.sweep_speed = .3;
@@ -86,13 +83,11 @@ rclcpp::NodeOptions cup_speed_options(std::vector<rclcpp::Parameter> overrides =
   add("approach.refine_pitch", approach.refine_speed, approach.refine_acceleration);
   add("approach.refine_correction", approach.refine_correction_speed, approach.refine_correction_acceleration);
   add("approach.gripper", approach.gripper_scale, approach.gripper_acceleration);
-  add("approach.withdraw", approach.withdraw.velocity, approach.withdraw.acceleration);
   add("approach.view_line", .2, .1);
   add("approach.view_travel", approach.view_travel.velocity, approach.view_travel.acceleration);
   const auto pour = test_pour_config();
   add("pour.above", pour.ptp_speed, pour.ptp_acceleration);
   add("pour.return", pour.return_scale.velocity, pour.return_scale.acceleration);
-  add("pour.round_trip_lower_raise", pour.lin_speed, pour.lin_acceleration);
   add("pour.tilt_lift_lin", pour.tilt_speed, pour.tilt_acceleration);
   add("pour.sweep_lin", pour.sweep_speed, pour.sweep_acceleration);
   add("pour.sweep_tilt_lift_mid", pour.sweep_tilt_speed, pour.sweep_tilt_acceleration);
@@ -4216,85 +4211,6 @@ TEST_F(CupHandoverFixture, RightGiverHandsTheCupBackToTheLeft) {
       robot.arms.at("left").tcp);
 }
 
-TEST(PourGeometry, MatchesTheGeneratorAtTheTestedBasket) {
-  // scripts/generate_cup_pour_targets.py at basket 0.412 -0.247 (robot-tested 2026-11-11).
-  geometry_msgs::msg::Pose tcp;
-  tcp.position.x = .38;
-  tcp.position.y = .04;
-  tcp.position.z = 1.0;
-  tcp.orientation.x = .5;
-  tcp.orientation.y = -.5;
-  tcp.orientation.z = .5;
-  tcp.orientation.w = .5;
-  geometry_msgs::msg::Pose basket; // Long side along base y, as measured that day.
-  basket.position.x = .412;
-  basket.position.y = -.247;
-  basket.position.z = .725;
-  basket.orientation.z = std::sin(M_PI / 4);
-  basket.orientation.w = std::cos(M_PI / 4);
-  PourConfig pc = test_pour_config();
-  pc.clearance = .05; // The generator run used 5 cm.
-  std::string reason;
-  const auto plan = plan_pour(tcp, basket, .165, pc, reason);
-  ASSERT_TRUE(plan) << reason;
-  EXPECT_NEAR(plan->lowered.position.x, .451994, 2e-3);
-  EXPECT_NEAR(plan->lowered.position.y, -.303704, 2e-3);
-  EXPECT_NEAR(plan->lowered.position.z, .917349, 2e-3);
-  EXPECT_NEAR(plan->raise, .037417, 2e-3);
-  EXPECT_NEAR(plan->above.position.z, plan->lowered.position.z + plan->raise, 1e-9);
-  const auto & q = plan->tilted.orientation;
-  const double sign = q.w < 0 ? -1 : 1;
-  EXPECT_NEAR(sign * q.x, -.640855, 1e-3);
-  EXPECT_NEAR(sign * q.y, -.298845, 1e-3);
-  EXPECT_NEAR(sign * q.z, .640854, 1e-3);
-  EXPECT_NEAR(sign * q.w, .298835, 1e-3);
-  EXPECT_FALSE(plan->clamped);
-  // The pour follows the measured basket one to one.
-  basket.position.x += .05;
-  basket.position.y -= .02;
-  const auto moved = plan_pour(tcp, basket, .165, pc, reason);
-  ASSERT_TRUE(moved) << reason;
-  EXPECT_NEAR(moved->lowered.position.x - plan->lowered.position.x, .05, 1e-9);
-  EXPECT_NEAR(moved->lowered.position.y - plan->lowered.position.y, -.02, 1e-9);
-  // The default 9 cm keeps the upright cup above the walls: no lowering into the basket.
-  const auto high = plan_pour(tcp, basket, .165, test_pour_config(), reason);
-  ASSERT_TRUE(high) << reason;
-  EXPECT_EQ(high->raise, 0.0);
-  EXPECT_NEAR(high->lowered.position.z, plan->lowered.position.z + .04, 1e-9);
-  // A tilted hand means the cup is not held as the handover leaves it.
-  tcp.orientation = geometry_msgs::msg::Quaternion{};
-  EXPECT_FALSE(plan_pour(tcp, basket, .165, pc, reason));
-}
-
-TEST(PourGeometry, KeepsTheLipInsideARotatedBasket) {
-  geometry_msgs::msg::Pose tcp;
-  tcp.position.x = .38;
-  tcp.position.y = .04;
-  tcp.position.z = 1.0;
-  tcp.orientation.x = .5;
-  tcp.orientation.y = -.5;
-  tcp.orientation.z = .5;
-  tcp.orientation.w = .5;
-  geometry_msgs::msg::Pose basket; // Long side along base x: 0.21 inside along y (robot 2026-11-11).
-  basket.position.x = .512;
-  basket.position.y = -.264;
-  basket.position.z = .727;
-  basket.orientation.w = 1;
-  PourConfig pc = test_pour_config();
-  std::string reason;
-  auto plan = plan_pour(tcp, basket, .165, pc, reason);
-  ASSERT_TRUE(plan) << reason;
-  EXPECT_FALSE(plan->clamped);
-  EXPECT_NEAR(plan->lip.y, -.314, 1e-6);
-  EXPECT_NEAR(plan->lowered.position.x, .551, 2e-3); // Robot-checked to tilt 130 deg there.
-  EXPECT_NEAR(plan->lowered.position.y, -.321, 2e-3);
-  pc.shift = -.12; // Past the rim: pulled back to inner_margin inside it.
-  plan = plan_pour(tcp, basket, .165, pc, reason);
-  ASSERT_TRUE(plan) << reason;
-  EXPECT_TRUE(plan->clamped);
-  EXPECT_NEAR(plan->lip.y, -.264 - (pc.inner_width / 2 - pc.inner_margin), 1e-6);
-}
-
 class CupPourFixture : public ApproachFixture {
 protected:
   void SetUp() override {
@@ -4350,128 +4266,6 @@ protected:
   PourConfig pc = test_pour_config();
 };
 
-TEST_F(CupPourFixture, PoursOverTheMeasuredBasketWithoutSceneChanges) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
-  run(pour);
-  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  ASSERT_EQ(executor.round_trips.size(), 1u);
-  EXPECT_EQ(executor.round_trips.front().size(), 3u);
-  EXPECT_EQ(context->snapshot().phase, "CUP_POUR_COMPLETE");
-  // 9 cm above the walls: the hand goes straight to the pour height, no lower/raise.
-  const std::vector<std::string> expected = {
-      "pour_above", "pour_tilt", "pour_hold", "pour_untilt", "pour_return"};
-  ASSERT_EQ(executor.steps.size(), expected.size());
-  for (size_t i = 0; i < expected.size(); ++i) {
-    EXPECT_EQ(executor.steps[i].name, expected[i]);
-  }
-  EXPECT_EQ(executor.steps[0].type, "pose"); // Pilz PTP to the turned hand over the basket.
-  EXPECT_NEAR(executor.steps[1].target[0], .451994, 2e-3);
-  EXPECT_NEAR(executor.steps[1].target[1], -.303704, 2e-3);
-  EXPECT_EQ(executor.steps[2].duration, pc.hold_duration);
-  EXPECT_EQ(executor.steps[4].type, "joint");
-  EXPECT_EQ(executor.steps[4].target, std::vector<double>{0.0}); // Start joints.
-  EXPECT_TRUE(scene.scenes.empty()); // The cup stays attached to the right hand.
-}
-
-TEST_F(CupPourFixture, PreviewNeverMovesAndFollowsTheBasket) {
-  basket(.462);
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason, false)) << reason;
-  pour.tick();
-  EXPECT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  EXPECT_TRUE(executor.steps.empty());
-  EXPECT_NEAR(pour.approach_target().pose.position.x, .451994 + .05, 2e-3);
-}
-
-TEST_F(CupPourFixture, TiltPlanFailureRetriesSmallerAngles) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
-  int tilts = 0;
-  for (int i = 0; i < 80 && pour.running(); ++i) {
-    feedback();
-    const bool tilting = executor.current.state == ExecutionState::Running &&
-                         executor.steps.back().name == "pour_tilt";
-    if (tilting && ++tilts == 1) {
-      executor.current = {ExecutionState::Failed, "ROUND_TRIP_PLAN_FAILED", "MoveIt error 99999",
-          "pour_tilt", {}, true};
-    } else {
-      complete();
-    }
-    pour.tick();
-  }
-  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  EXPECT_NE(pour.result().detail.find("poured at 115"), std::string::npos) << pour.result().detail;
-  std::vector<std::string> names;
-  for (const auto & step : executor.steps) names.push_back(step.name);
-  EXPECT_EQ(names, (std::vector<std::string>{"pour_above", "pour_tilt", "pour_tilt", "pour_hold",
-                       "pour_untilt", "pour_return"}));
-  EXPECT_NE(executor.steps[1].target, executor.steps[2].target); // Less steep second tilt.
-}
-
-TEST_F(CupPourFixture, TiltStopsWhenEveryAngleFails) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
-  std::vector<std::string> failures;
-  for (int i = 0; i < 80 && pour.running(); ++i) {
-    feedback();
-    if (executor.current.state == ExecutionState::Running &&
-        executor.steps.back().name == "pour_tilt") {
-      failures.push_back("candidate " + std::to_string(failures.size() + 1) +
-                         ": MoveIt error 99999");
-      executor.current = {ExecutionState::Failed, "ROUND_TRIP_PLAN_FAILED", failures.back(),
-          "pour_tilt", {}, true};
-    } else {
-      complete();
-    }
-    pour.tick();
-  }
-  EXPECT_EQ(pour.result().state, "FAILED");
-  ASSERT_EQ(executor.steps.size(), 1u + 1u + pc.fallback_angles_deg.size());
-  EXPECT_EQ(executor.steps.back().name, "pour_tilt"); // Never holds or returns.
-  ASSERT_EQ(failures.size(), 1u + pc.fallback_angles_deg.size());
-  size_t next = 0;
-  for (const auto & failure : failures) {
-    const auto position = pour.result().detail.find(failure, next);
-    ASSERT_NE(position, std::string::npos) << pour.result().detail;
-    next = position + failure.size();
-  }
-}
-
-TEST_F(CupPourFixture, TiltFailureAfterTheArmMovedIsNotRetried) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason, true)) << reason;
-  for (int i = 0; i < 80 && pour.running(); ++i) {
-    feedback();
-    if (executor.current.state == ExecutionState::Running &&
-        executor.steps.back().name == "pour_tilt") {
-      sensor_msgs::msg::JointState moved; // The right arm turned before the failure.
-      moved.header.stamp = node->now();
-      moved.name = {robot.arms.at("right").joints[0]};
-      moved.position = {.2};
-      moved.velocity = {0};
-      context->observe_joints(moved);
-      executor.current = {ExecutionState::Failed, "ROUND_TRIP_PLAN_FAILED", "candidate failed",
-          "pour_tilt", {}, true};
-      pour.tick();
-      break;
-    }
-    complete();
-    pour.tick();
-  }
-  EXPECT_EQ(pour.result().state, "FAILED");
-  EXPECT_EQ(executor.steps.size(), 2u); // pour_above, one pour_tilt.
-}
-
 TEST_F(CupPourFixture, RejectsWithoutBasketAwayFromHoldOrWithTheLeftHand) {
   CupPourMotion pour(robot, config, pc, *context, executor, scene);
   std::string reason;
@@ -4490,8 +4284,6 @@ TEST(PourConfig, IndependentTiltScalesHaveDefaultsAndLoadReadOnlyOverrides) {
   EXPECT_DOUBLE_EQ(defaults.tilt_speed, .60);
   EXPECT_DOUBLE_EQ(defaults.tilt_acceleration, .30);
   EXPECT_DOUBLE_EQ(defaults.ptp_speed, .40);
-  EXPECT_DOUBLE_EQ(defaults.lin_speed, .08);
-  EXPECT_DOUBLE_EQ(defaults.hold_duration, 2.0);
   auto default_node = std::make_shared<rclcpp::Node>("pour_tilt_defaults", cup_speed_options());
   const auto loaded = load_pour_config(*default_node, SpeedConfig(*default_node));
   EXPECT_DOUBLE_EQ(loaded.tilt_speed, defaults.tilt_speed);
@@ -4503,7 +4295,6 @@ TEST(PourConfig, IndependentTiltScalesHaveDefaultsAndLoadReadOnlyOverrides) {
   const auto configured = load_pour_config(*node, SpeedConfig(*node));
   EXPECT_DOUBLE_EQ(configured.tilt_speed, .23);
   EXPECT_DOUBLE_EQ(configured.tilt_acceleration, .11);
-  EXPECT_DOUBLE_EQ(configured.lin_speed, defaults.lin_speed);
   EXPECT_DOUBLE_EQ(configured.ptp_speed, .35);
   EXPECT_TRUE(node->describe_parameter("speeds.pour.tilt_lift_lin.velocity").read_only);
   EXPECT_TRUE(node->describe_parameter("speeds.pour.tilt_lift_lin.acceleration").read_only);
@@ -4522,43 +4313,6 @@ TEST(PourConfig, RejectsInvalidTiltScalesDuringValidationAndLoading) {
       EXPECT_THROW(SpeedConfig{*node}, std::invalid_argument);
     }
   }
-}
-
-TEST_F(CupPourFixture, TiltScalesAreIndependentAndLowerRaiseAndPtpAreUnchanged) {
-  basket();
-  pc.clearance = .05;
-  pc.tilt_speed = .23;
-  pc.tilt_acceleration = .11;
-  pc.ptp_acceleration = .18;
-  pc.lin_acceleration = .026;
-  pc.return_scale = {.31, .28};
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason));
-  run(pour);
-  ASSERT_TRUE(pour.result().sequence_completed) << pour.result().detail;
-  ASSERT_EQ(executor.round_trips.size(), 1u);
-  for (const auto & step : executor.steps) {
-    if (step.name == "pour_tilt" || step.name == "pour_untilt") {
-      EXPECT_DOUBLE_EQ(step.velocity_scale, pc.tilt_speed);
-      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.tilt_acceleration);
-    } else if (step.name == "pour_lower" || step.name == "pour_raise") {
-      EXPECT_DOUBLE_EQ(step.velocity_scale, pc.lin_speed);
-      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.lin_acceleration);
-    } else if (step.name == "pour_above") {
-      EXPECT_DOUBLE_EQ(step.velocity_scale, pc.ptp_speed);
-      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.ptp_acceleration);
-    } else if (step.name == "pour_return") {
-      EXPECT_DOUBLE_EQ(step.velocity_scale, pc.return_scale.velocity);
-      EXPECT_DOUBLE_EQ(step.acceleration_scale, pc.return_scale.acceleration);
-    }
-  }
-  const std::vector<std::string> expected = {"pour_above", "pour_lower", "pour_tilt",
-      "pour_hold", "pour_untilt", "pour_raise", "pour_return"};
-  std::vector<std::string> names;
-  for (const auto & step : executor.steps) names.push_back(step.name);
-  EXPECT_EQ(names, expected);
-  EXPECT_DOUBLE_EQ(executor.round_trips.front()[1].duration, pc.hold_duration);
 }
 
 TEST_F(CupPourFixture, WholeDurationIncludesAcceptanceApproachAndFinalReturnWithoutA15sTimer) {
@@ -4627,63 +4381,17 @@ TEST_F(CupPourFixture, WholeDurationIsRecordedOnceForApproachFailure) {
   EXPECT_EQ(pour.total_duration(), completed);
 }
 
-TEST_F(CupPourFixture, ExecutionFailureWithoutArmDisplacementDoesNotRetry) {
+TEST_F(CupPourFixture, StopUnconfirmedDuringTheChainStaysLatched) {
   basket();
   CupPourMotion pour(robot, config, pc, *context, executor, scene);
   std::string reason;
   ASSERT_TRUE(pour.start("right", "cup", reason));
-  for (int i = 0; i < 60 && executor.round_trips.empty(); ++i) {
+  for (int i = 0; i < 60 && executor.continuous.empty(); ++i) {
     feedback();
     complete();
     pour.tick();
   }
-  ASSERT_EQ(executor.round_trips.size(), 1u);
-  executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "tilt execution failed",
-      "pour_tilt"};
-  pour.tick();
-  EXPECT_EQ(pour.result().state, "FAILED");
-  EXPECT_FALSE(pour.result().sequence_completed);
-  EXPECT_EQ(executor.round_trips.size(), 1u);
-  EXPECT_EQ(executor.steps.size(), 2u);
-  EXPECT_EQ(pour.result().last_completed_step, "pour_above");
-}
-
-TEST_F(CupPourFixture, ReturnFailurePreservesHoldAndDoesNotRaiseOrReturn) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason));
-  for (int i = 0; i < 60 && executor.steps.empty(); ++i) pour.tick();
-  for (int i = 0; i < 60 && executor.steps.back().name != "pour_untilt"; ++i) {
-    feedback();
-    complete();
-    pour.tick();
-  }
-  ASSERT_EQ(executor.steps.back().name, "pour_untilt");
-  EXPECT_TRUE(pour.running());
-  EXPECT_FALSE(pour.result().sequence_completed);
-  executor.current = {ExecutionState::Failed, "EXECUTION_FAILED", "return execution failed",
-      "pour_untilt", "pour_hold"};
-  pour.tick();
-  EXPECT_EQ(pour.result().state, "FAILED");
-  EXPECT_FALSE(pour.result().sequence_completed);
-  EXPECT_EQ(pour.result().last_completed_step, "pour_hold");
-  EXPECT_EQ(context->snapshot().phase, "pour_untilt");
-  EXPECT_EQ(executor.round_trips.size(), 1u);
-  EXPECT_EQ(executor.steps.back().name, "pour_untilt");
-}
-
-TEST_F(CupPourFixture, StopUnconfirmedDuringRoundTripStaysLatched) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason));
-  for (int i = 0; i < 60 && executor.round_trips.empty(); ++i) {
-    feedback();
-    complete();
-    pour.tick();
-  }
-  ASSERT_EQ(executor.round_trips.size(), 1u);
+  ASSERT_EQ(executor.continuous.size(), 1u);
   pour.cancel();
   executor.current = {ExecutionState::StopUnconfirmed, "STOP_UNCONFIRMED", "stop not confirmed",
       "pour_tilt"};
@@ -4692,25 +4400,7 @@ TEST_F(CupPourFixture, StopUnconfirmedDuringRoundTripStaysLatched) {
   EXPECT_EQ(pour.result().code, "STOP_UNCONFIRMED");
   EXPECT_TRUE(pour.blocks_other_motion());
   EXPECT_FALSE(pour.start("right", "cup", reason));
-  EXPECT_EQ(executor.round_trips.size(), 1u);
-}
-
-TEST_F(CupPourFixture, CancelDuringRoundTripNeverStartsTheAfterSequence) {
-  basket();
-  CupPourMotion pour(robot, config, pc, *context, executor, scene);
-  std::string reason;
-  ASSERT_TRUE(pour.start("right", "cup", reason));
-  for (int i = 0; i < 60 && executor.round_trips.empty(); ++i) {
-    feedback();
-    complete();
-    pour.tick();
-  }
-  ASSERT_EQ(executor.round_trips.size(), 1u);
-  pour.cancel();
-  pour.tick();
-  EXPECT_EQ(pour.result().state, "CANCELLED");
-  EXPECT_FALSE(pour.result().sequence_completed);
-  EXPECT_EQ(executor.steps.size(), 2u);
+  EXPECT_EQ(executor.continuous.size(), 1u);
 }
 
 geometry_msgs::msg::Pose hold_pose() {
@@ -4750,14 +4440,8 @@ tf2::Vector3 lip_at(const PourSweepPlan & plan, const geometry_msgs::msg::Pose &
   return lip_at(plan, vec(pose.position), q);
 }
 
-PourConfig sweep_config() {
-  PourConfig pc = test_pour_config();
-  pc.sweep_enabled = true;
-  return pc;
-}
-
 TEST(PourGeometry, SweepPutsTheLipOnTheStartAndEndTargets) {
-  const auto pc = sweep_config();
+  const auto pc = test_pour_config();
   for (const auto & basket : {basket_at(.412, -.247, .725, 90), basket_at(.512, -.264, .727, 0)}) {
     std::string reason;
     const auto plan = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
@@ -4803,7 +4487,7 @@ TEST(PourGeometry, SweepPutsTheLipOnTheStartAndEndTargets) {
 }
 
 TEST(PourGeometry, SweepClearanceLowersTheLipAndRaisesTheApproach) {
-  auto pc = sweep_config();
+  auto pc = test_pour_config();
   const auto basket = basket_at(.412, -.247, .725, 90);
   std::string reason;
   const auto high = plan_pour_sweep(hold_pose(), basket, .165, pc, reason);
@@ -4817,15 +4501,10 @@ TEST(PourGeometry, SweepClearanceLowersTheLipAndRaisesTheApproach) {
   for (size_t i = 0; i < low->ends.size(); ++i) {
     EXPECT_GE(low->lifts[i].position.z - low->ends[i].position.z, low->end_raises[i] - 1e-9);
   }
-  // The round trip keeps its own clearance.
-  const auto trip = plan_pour(hold_pose(), basket, .165, pc, reason);
-  const auto base = plan_pour(hold_pose(), basket, .165, test_pour_config(), reason);
-  ASSERT_TRUE(trip && base) << reason;
-  EXPECT_EQ(trip->tilted, base->tilted);
 }
 
 TEST(PourGeometry, SweepLipMovesLeftToRightAtTheTargetHeight) {
-  auto pc = sweep_config();
+  auto pc = test_pour_config();
   pc.sweep_start_shift = .075;
   pc.sweep_start_angle_deg = 95;
   pc.sweep_clearance = .03;
@@ -4863,7 +4542,7 @@ TEST(PourGeometry, SweepLipMovesLeftToRightAtTheTargetHeight) {
 }
 
 TEST(PourGeometry, SweepKeepsBothTargetsInsideARotatedBasket) {
-  auto pc = sweep_config();
+  auto pc = test_pour_config();
   pc.sweep_start_shift = .15;
   pc.sweep_end_shift = -.15;
   for (double yaw : {0., 30., 90.}) {
@@ -4893,7 +4572,7 @@ double same_rotation(const geometry_msgs::msg::Quaternion & a, const geometry_ms
 }
 
 TEST(PourGeometry, SweepRiseGoesUpAndInwardKeepingTheTilt) {
-  auto pc = sweep_config();
+  auto pc = test_pour_config();
   pc.sweep_start_shift = .075;
   pc.sweep_end_shift = -.11;
   pc.sweep_rise = .06;
@@ -4934,7 +4613,7 @@ TEST(PourGeometry, SweepRiseGoesUpAndInwardKeepingTheTilt) {
 }
 
 TEST(PourGeometry, SweepRiseFollowsTheSweepLineInARotatedBasket) {
-  auto pc = sweep_config();
+  auto pc = test_pour_config();
   pc.sweep_start_shift = .15; // Clamped at some yaws: the targets follow the basket box.
   pc.sweep_end_shift = -.15;
   pc.sweep_rise = .04;
@@ -4955,25 +4634,10 @@ TEST(PourGeometry, SweepRiseFollowsTheSweepLineInARotatedBasket) {
   }
 }
 
-TEST(PourGeometry, SweepSettingsDoNotChangeTheRoundTripPlan) {
-  PourConfig off = test_pour_config();
-  auto on = sweep_config();
-  on.sweep_end_shift = -.08;
-  std::string reason;
-  const auto basket = basket_at(.412, -.247, .725, 90);
-  const auto a = plan_pour(hold_pose(), basket, .165, off, reason);
-  const auto b = plan_pour(hold_pose(), basket, .165, on, reason);
-  ASSERT_TRUE(a && b) << reason;
-  EXPECT_EQ(a->tilted, b->tilted);
-  EXPECT_EQ(a->above, b->above);
-  EXPECT_EQ(a->fallbacks, b->fallbacks);
-}
-
 TEST(PourConfig, SweepValidationAndLoading) {
-  EXPECT_FALSE(PourConfig{}.sweep_enabled); // Code default: the round trip.
-  EXPECT_TRUE(sweep_config().validate().empty());
+  EXPECT_TRUE(test_pour_config().validate().empty());
   const auto rejected = [](const std::function<void(PourConfig &)> & change) {
-    auto c = sweep_config();
+    auto c = test_pour_config();
     change(c);
     return !c.validate().empty();
   };
@@ -5010,15 +4674,9 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_TRUE(rejected([](PourConfig & c) { c.sweep_rise_untilt = 1.1; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.sweep_rise = 0; c.sweep_rise_inward = 0; }));
   EXPECT_FALSE(rejected([](PourConfig & c) { c.fallback_angles_deg = {115, 100}; }));
-  EXPECT_FALSE(rejected([](PourConfig & c) { c.design_angle_deg = 120; })); // Unused in sweep.
-  PourConfig off = test_pour_config(); // The round trip ignores the sweep angle relations.
-  off.sweep_start_angle_deg = 150;
-  EXPECT_TRUE(off.validate().empty());
-  const auto options = cup_speed_options({rclcpp::Parameter("pour.sweep_enabled", true),
-      rclcpp::Parameter("pour.sweep_end_shift", -.1), rclcpp::Parameter("pour.sweep_hold", .5)});
+  const auto options = cup_speed_options({rclcpp::Parameter("pour.sweep_end_shift", -.1), rclcpp::Parameter("pour.sweep_hold", .5)});
   auto node = std::make_shared<rclcpp::Node>("pour_sweep_override", options);
   const auto loaded = load_pour_config(*node, SpeedConfig(*node));
-  EXPECT_TRUE(loaded.sweep_enabled);
   EXPECT_DOUBLE_EQ(loaded.sweep_end_shift, -.1);
   EXPECT_DOUBLE_EQ(loaded.sweep_hold, .5);
   EXPECT_DOUBLE_EQ(loaded.sweep_start_angle_deg, 100);
@@ -5033,9 +4691,7 @@ TEST(PourConfig, SweepValidationAndLoading) {
   EXPECT_DOUBLE_EQ(loaded.sweep_rise_line_tolerance, .005);
   EXPECT_DOUBLE_EQ(loaded.sweep_rise_untilt, .5);
   EXPECT_TRUE(node->describe_parameter("pour.sweep_rise").read_only);
-  EXPECT_TRUE(node->describe_parameter("pour.sweep_enabled").read_only);
-  const auto bad = cup_speed_options({rclcpp::Parameter("pour.sweep_enabled", true),
-      rclcpp::Parameter("pour.sweep_start_angle_deg", 140.)});
+  const auto bad = cup_speed_options({rclcpp::Parameter("pour.sweep_start_angle_deg", 140.)});
   auto bad_node = std::make_shared<rclcpp::Node>("pour_sweep_invalid", bad);
   EXPECT_THROW(load_pour_config(*bad_node, SpeedConfig(*bad_node)), std::invalid_argument);
 }
@@ -5044,7 +4700,6 @@ class CupSweepFixture : public CupPourFixture {
 protected:
   void SetUp() override {
     CupPourFixture::SetUp();
-    pc.sweep_enabled = true;
     pc.sweep_clearance = .03;
     pc.sweep_tilt_speed = .9;
     pc.sweep_tilt_acceleration = .45;

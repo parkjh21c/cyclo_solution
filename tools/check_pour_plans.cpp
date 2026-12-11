@@ -1021,7 +1021,7 @@ void save_fixed(const rclcpp::Node::SharedPtr & node,
 }
 
 int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> & remaining,
-    std::string & kind, FixedSave & fixed) {
+    FixedSave & fixed) {
   fixed.enabled = node->declare_parameter<bool>("save_trajectory", false);
   fixed.path = node->declare_parameter<std::string>("save_path", "config/pour_fixed_trajectory.yaml");
   fixed.preview_topic = node->declare_parameter<std::string>("preview_topic", "/display_planned_path");
@@ -1059,13 +1059,9 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
     if (!snapshot.count(name)) throw std::runtime_error("Live configuration lacks " + name);
   }
   const auto & frame = config.planning_frame;
-  if (pour.sweep_enabled) { // Sweep: check the live end angles, whatever they are.
-    remaining = {static_cast<int>(pour.angle_deg)};
-    for (const double a : pour.fallback_angles_deg) remaining.insert(static_cast<int>(a));
-  } else if (pour.angle_deg != 130 ||
-             pour.fallback_angles_deg != std::vector<double>{115, 100}) {
-    throw std::runtime_error("Live pour angles differ from 130/115/100; refusing to override production settings");
-  }
+  // Check the live end angles, whatever they are.
+  remaining = {static_cast<int>(pour.angle_deg)};
+  for (const double a : pour.fallback_angles_deg) remaining.insert(static_cast<int>(a));
   geometry_msgs::msg::PoseStamped::ConstSharedPtr observed_basket;
   auto basket_subscription = node->create_subscription<geometry_msgs::msg::PoseStamped>(
       "/demo/basket_pose", rclcpp::QoS(1).reliable().transient_local(),
@@ -1204,75 +1200,23 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
   }
   const auto & basket = basket_observation->pose;
   std::string reason;
-  if (pour.sweep_enabled) {
-    kind = "sweep end_angle=";
-    const auto sweep = demo_1f::plan_pour_sweep(tcp, basket, approach.cup_height, pour, reason);
-    if (!sweep) throw std::runtime_error(reason);
-    std::cout << std::setprecision(17) << "basket frame=" << frame << " x=" << bp.x << " y=" << bp.y
-              << " z=" << bp.z << " yaw_deg=" << observed_yaw * 180 / M_PI
-              << " sweep_start_angle_deg=" << pour.sweep_start_angle_deg
-              << " start_shift=" << pour.sweep_start_shift << " end_shift=" << pour.sweep_end_shift
-              << " sweep_clearance=" << pour.sweep_clearance
-              << " config_node=" << remote << " cup=" << cup_id << '\n';
-    std::cout << "start_lip=" << sweep->start_lip.x << ',' << sweep->start_lip.y << ','
-              << sweep->start_lip.z << " start_clamped=" << sweep->start_clamped
-              << " end_lip=" << sweep->end_lip.x << ',' << sweep->end_lip.y << ','
-              << sweep->end_lip.z << " end_clamped=" << sweep->end_clamped
-              << " raise=" << sweep->raise << '\n';
-    for (size_t i = 0; i < sweep->end_angles.size(); ++i) {
-      std::cout << "end_angle=" << sweep->end_angles[i] << " end_raise=" << sweep->end_raises[i]
-                << '\n';
-    }
-    for (const auto & object : message.world.collision_objects) {
-      std::cout << "scene_object " << std::quoted(object.id) << " frame=" << object.header.frame_id
-                << " xyz=" << object.pose.position.x << ',' << object.pose.position.y << ','
-                << object.pose.position.z << '\n';
-    }
-    for (const auto & name : model->getVariableNames()) {
-      std::cout << "initial_joint " << name << '=' << state.getVariablePosition(name) << '\n';
-    }
-    std::vector<double> home; // pour_return target: the transfer hold joints.
-    for (const auto & name : config.arms.at("right").joints) {
-      home.push_back(state.getVariablePosition(name));
-    }
-    state.zeroVelocities();
-    state.zeroAccelerations();
-    auto client = rclcpp_action::create_client<Move>(node, config.move_group_action);
-    if (!client->wait_for_action_server(10s)) throw std::runtime_error("MoveGroup unavailable");
-    grid.tcp = tcp;
-    grid.basket = basket;
-    grid.cup_height = approach.cup_height;
-    auto pre_tilt = state;
-    RobotTrajectory above;
-    if (!plan(node, client, config, message, pre_tilt, sweep->above, "pour_above", "PTP",
-            pour.ptp_speed, pour.ptp_acceleration, fixed.enabled ? &above : nullptr)) {
-      throw std::runtime_error("Approach planning failed; no valid pre-tilt start state");
-    }
-    const auto status = check_sweep(node, client, config, pour, message, model, pre_tilt, home,
-        *sweep, grid, remaining);
-    if (fixed.enabled) {
-      try {
-        fixed.data.frame = frame;
-        fixed.data.basket = {bp.x, bp.y, bp.z, observed_yaw};
-        fixed.data.settings = demo_1f::settings_snapshot(values);
-        save_fixed(node, client, config, pour, message, model, state, pre_tilt, home, tcp,
-            *sweep, above, fixed);
-      } catch (const std::exception & error) {
-        report_fixed(fixed, false, error.what());
-        return 2;
-      }
-    }
-    return status;
-  }
-  const auto geometry = demo_1f::plan_pour(tcp, basket, approach.cup_height, pour, reason);
-  if (!geometry) throw std::runtime_error(reason);
+  const auto sweep = demo_1f::plan_pour_sweep(tcp, basket, approach.cup_height, pour, reason);
+  if (!sweep) throw std::runtime_error(reason);
   std::cout << std::setprecision(17) << "basket frame=" << frame << " x=" << bp.x << " y=" << bp.y
-            << " z=" << bp.z << " yaw_deg=" << observed_yaw * 180 / M_PI << " shift=" << pour.shift
-            << " lip=" << geometry->lip.x << ',' << geometry->lip.y << ',' << geometry->lip.z
-            << " clamped=" << geometry->clamped << " config_node=" << remote << " cup=" << cup_id << '\n';
-  std::cout << "scene=" << std::quoted(message.name) << " world_objects=" << message.world.collision_objects.size()
-            << " attachments=" << message.robot_state.attached_collision_objects.size()
-            << " joint_stamp=" << joints.header.stamp.sec << '.' << joints.header.stamp.nanosec << '\n';
+            << " z=" << bp.z << " yaw_deg=" << observed_yaw * 180 / M_PI
+            << " sweep_start_angle_deg=" << pour.sweep_start_angle_deg
+            << " start_shift=" << pour.sweep_start_shift << " end_shift=" << pour.sweep_end_shift
+            << " sweep_clearance=" << pour.sweep_clearance
+            << " config_node=" << remote << " cup=" << cup_id << '\n';
+  std::cout << "start_lip=" << sweep->start_lip.x << ',' << sweep->start_lip.y << ','
+            << sweep->start_lip.z << " start_clamped=" << sweep->start_clamped
+            << " end_lip=" << sweep->end_lip.x << ',' << sweep->end_lip.y << ','
+            << sweep->end_lip.z << " end_clamped=" << sweep->end_clamped
+            << " raise=" << sweep->raise << '\n';
+  for (size_t i = 0; i < sweep->end_angles.size(); ++i) {
+    std::cout << "end_angle=" << sweep->end_angles[i] << " end_raise=" << sweep->end_raises[i]
+              << '\n';
+  }
   for (const auto & object : message.world.collision_objects) {
     std::cout << "scene_object " << std::quoted(object.id) << " frame=" << object.header.frame_id
               << " xyz=" << object.pose.position.x << ',' << object.pose.position.y << ','
@@ -1281,35 +1225,38 @@ int run(const rclcpp::Node::SharedPtr & node, std::set<int, std::greater<int>> &
   for (const auto & name : model->getVariableNames()) {
     std::cout << "initial_joint " << name << '=' << state.getVariablePosition(name) << '\n';
   }
+  std::vector<double> home; // pour_return target: the transfer hold joints.
+  for (const auto & name : config.arms.at("right").joints) {
+    home.push_back(state.getVariablePosition(name));
+  }
   state.zeroVelocities();
   state.zeroAccelerations();
   auto client = rclcpp_action::create_client<Move>(node, config.move_group_action);
   if (!client->wait_for_action_server(10s)) throw std::runtime_error("MoveGroup unavailable");
-  if (!plan(node, client, config, message, state, geometry->above, "pour_above", "PTP",
-          pour.ptp_speed, pour.ptp_acceleration) ||
-      (geometry->raise > 0 && !plan(node, client, config, message, state, geometry->lowered,
-          "pour_lower", "LIN", pour.lin_speed, pour.lin_acceleration))) {
+  grid.tcp = tcp;
+  grid.basket = basket;
+  grid.cup_height = approach.cup_height;
+  auto pre_tilt = state;
+  RobotTrajectory above;
+  if (!plan(node, client, config, message, pre_tilt, sweep->above, "pour_above", "PTP",
+          pour.ptp_speed, pour.ptp_acceleration, fixed.enabled ? &above : nullptr)) {
     throw std::runtime_error("Approach planning failed; no valid pre-tilt start state");
   }
-  for (const auto & name : model->getVariableNames()) {
-    std::cout << "pre_tilt_joint " << name << '=' << state.getVariablePosition(name) << '\n';
-  }
-  const std::vector<geometry_msgs::msg::Pose> targets = {
-      geometry->tilted, geometry->fallbacks.at(0), geometry->fallbacks.at(1)};
-  bool success = true;
-  for (size_t i = 0; i < targets.size(); ++i) {
-    auto candidate = state;
-    const auto angle = i == 0 ? pour.angle_deg : pour.fallback_angles_deg[i - 1];
-    success = plan(node, client, config, message, candidate, targets[i],
-        "pour_tilt angle=" + std::to_string(angle), "LIN", pour.tilt_speed,
-        pour.tilt_acceleration) && success;
-    remaining.erase(static_cast<int>(angle));
-  }
+  const auto status = check_sweep(node, client, config, pour, message, model, pre_tilt, home,
+      *sweep, grid, remaining);
   if (fixed.enabled) {
-    report_fixed(fixed, false, "Fixed trajectory requires pour.sweep_enabled");
-    return 2;
+    try {
+      fixed.data.frame = frame;
+      fixed.data.basket = {bp.x, bp.y, bp.z, observed_yaw};
+      fixed.data.settings = demo_1f::settings_snapshot(values);
+      save_fixed(node, client, config, pour, message, model, state, pre_tilt, home, tcp,
+          *sweep, above, fixed);
+    } catch (const std::exception & error) {
+      report_fixed(fixed, false, error.what());
+      return 2;
+    }
   }
-  return success ? 0 : 1;
+  return status;
 }
 } // namespace
 
@@ -1318,11 +1265,11 @@ int main(int argc, char ** argv) {
   rclcpp::init(argc, argv);
   int status = 2;
   std::set<int, std::greater<int>> remaining = {130, 115, 100};
-  std::string kind = "pour_tilt angle=";
+  const std::string kind = "sweep end_angle=";
   FixedSave fixed;
   try {
     auto node = std::make_shared<rclcpp::Node>("check_pour_plans");
-    status = run(node, remaining, kind, fixed);
+    status = run(node, remaining, fixed);
   } catch (const std::exception & error) {
     std::cerr << "CHECK_INCOMPLETE: " << error.what()
               << "; any angle without a result was NOT_REQUESTED or INCOMPLETE, not an IK failure\n";

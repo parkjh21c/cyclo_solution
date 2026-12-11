@@ -8,9 +8,9 @@
 
 namespace demo_1f {
 std::string PourConfig::validate() const {
-  for (double v : {angle_deg, design_angle_deg, hand_yaw_deg, direction_deg, shift, clearance,
+  for (double v : {angle_deg, hand_yaw_deg, direction_deg,
            approach_margin, wall_height, lip_radius, axis_behind_tcp, grasp_height,
-           hold_duration, lin_speed, ptp_speed, tilt_speed, tilt_acceleration,
+           ptp_speed, tilt_speed, tilt_acceleration,
            hold_tolerance, inner_length, inner_width,
            inner_margin, sweep_start_angle_deg, sweep_high_angle_deg, sweep_start_shift,
            sweep_end_shift,
@@ -19,22 +19,18 @@ std::string PourConfig::validate() const {
            sweep_rise_line_tolerance, sweep_rise_untilt}) {
     if (!std::isfinite(v)) return "Pour settings must be finite";
   }
-  if (sweep_enabled) {
-    if (sweep_start_angle_deg < 10 || sweep_start_angle_deg > angle_deg || angle_deg > 170) {
-      return "Sweep start angle must be 10..angle_deg, angle_deg up to 170 deg";
-    }
-    if (sweep_high_angle_deg < 10 || sweep_high_angle_deg > sweep_start_angle_deg) {
-      return "Sweep high angle must be 10..sweep_start_angle_deg";
-    }
-  } else if (angle_deg < 10 || angle_deg > design_angle_deg || design_angle_deg > 170) {
-    return "Pour angle must be 10..design_angle_deg, design up to 170 deg";
+  if (sweep_start_angle_deg < 10 || sweep_start_angle_deg > angle_deg || angle_deg > 170) {
+    return "Sweep start angle must be 10..angle_deg, angle_deg up to 170 deg";
+  }
+  if (sweep_high_angle_deg < 10 || sweep_high_angle_deg > sweep_start_angle_deg) {
+    return "Sweep high angle must be 10..sweep_start_angle_deg";
   }
   double previous = angle_deg;
   for (double a : fallback_angles_deg) {
     if (!std::isfinite(a) || a < 90 || a >= previous) {
       return "Fallback pour angles must decrease from angle_deg and stay at 90 deg or more";
     }
-    if (sweep_enabled && a < sweep_start_angle_deg) {
+    if (a < sweep_start_angle_deg) {
       return "Fallback pour angles must stay at sweep_start_angle_deg or more";
     }
     previous = a;
@@ -51,10 +47,10 @@ std::string PourConfig::validate() const {
       sweep_rise_untilt < 0 || sweep_rise_untilt > 1) {
     return "Invalid pour sweep rise, inward move, untilt or line tolerance";
   }
-  if (std::abs(hand_yaw_deg) > 180 || std::abs(shift) > .15 || clearance < 0 || clearance > .2 ||
+  if (std::abs(hand_yaw_deg) > 180 ||
       approach_margin < 0 || wall_height <= 0 || lip_radius <= 0 || axis_behind_tcp < 0 ||
-      grasp_height <= 0 || hold_duration < 0 || hold_duration > 30 || lin_speed <= 0 ||
-      lin_speed > .3 * kMenuCapOverride || ptp_speed <= 0 || ptp_speed > .5 * kMenuCapOverride ||
+      grasp_height <= 0 ||
+      ptp_speed <= 0 || ptp_speed > .5 * kMenuCapOverride ||
       return_scale.velocity > .5 * kMenuCapOverride || hold_tolerance <= 0 ||
       tilt_speed <= 0 || tilt_speed > 1 || tilt_acceleration <= 0 || tilt_acceleration > 1 ||
       inner_margin < 0 || inner_length <= 2 * inner_margin || inner_width <= 2 * inner_margin) {
@@ -73,22 +69,17 @@ PourConfig load_pour_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   number("angle_deg", c.angle_deg);
   c.fallback_angles_deg =
       node.declare_parameter("pour.fallback_angles_deg", c.fallback_angles_deg, d);
-  number("design_angle_deg", c.design_angle_deg);
   number("hand_yaw_deg", c.hand_yaw_deg);
   number("direction_deg", c.direction_deg);
-  number("shift", c.shift);
-  number("clearance", c.clearance);
   number("approach_margin", c.approach_margin);
   number("wall_height", c.wall_height);
   number("lip_radius", c.lip_radius);
   number("axis_behind_tcp", c.axis_behind_tcp);
   number("grasp_height", c.grasp_height);
-  number("hold_duration", c.hold_duration);
   number("hold_tolerance", c.hold_tolerance);
   number("inner_length", c.inner_length);
   number("inner_width", c.inner_width);
   number("inner_margin", c.inner_margin);
-  c.sweep_enabled = node.declare_parameter("pour.sweep_enabled", c.sweep_enabled, d);
   number("sweep_start_angle_deg", c.sweep_start_angle_deg);
   number("sweep_high_angle_deg", c.sweep_high_angle_deg);
   number("sweep_start_shift", c.sweep_start_shift);
@@ -105,9 +96,6 @@ PourConfig load_pour_config(rclcpp::Node & node, const SpeedConfig & speeds) {
   const auto above = speeds.resolve("pour.above");
   c.ptp_speed = above.velocity;
   c.ptp_acceleration = above.acceleration;
-  const auto lower_raise = speeds.resolve("pour.round_trip_lower_raise");
-  c.lin_speed = lower_raise.velocity;
-  c.lin_acceleration = lower_raise.acceleration;
   const auto tilt = speeds.resolve("pour.tilt_lift_lin");
   c.tilt_speed = tilt.velocity;
   c.tilt_acceleration = tilt.acceleration;
@@ -226,28 +214,6 @@ geometry_msgs::msg::Point to_point(const tf2::Vector3 & p) {
   return point;
 }
 } // namespace
-
-std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
-    const geometry_msgs::msg::Pose & basket_pose,
-    double cup_height,
-    const PourConfig & c,
-    std::string & reason) {
-  const auto b = pour_base(tcp, basket_pose, cup_height, c, reason);
-  if (!b) return std::nullopt;
-  PourPlan plan;
-  const tf2::Vector3 goal = b->goal(c.shift, c.clearance, plan.clamped);
-  // LIN tilt keeps the TCP fixed: place it so the lip lands on the goal at the design angle.
-  const tf2::Vector3 pour = b->tcp_for(goal, c.design_angle_deg);
-  plan.lip = to_point(goal);
-  plan.raise = b->raise_at(pour, c.approach_margin);
-  plan.lowered = to_pose(pour, b->hand);
-  plan.above = to_pose(pour + tf2::Vector3(0, 0, plan.raise), b->hand);
-  plan.tilted = to_pose(pour, b->tilt(c.angle_deg) * b->hand);
-  for (double a : c.fallback_angles_deg) {
-    plan.fallbacks.push_back(to_pose(pour, b->tilt(a) * b->hand));
-  }
-  return plan;
-}
 
 std::optional<PourSweepPlan> plan_pour_sweep(const geometry_msgs::msg::Pose & tcp,
     const geometry_msgs::msg::Pose & basket_pose,

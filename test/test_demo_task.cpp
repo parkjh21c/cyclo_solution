@@ -347,7 +347,6 @@ protected:
     cup_config.refine_correction_speed = .20;
     cup_config.refine_correction_acceleration = .12;
     cup_config.gripper_scale = cup_config.gripper_acceleration = .15;
-    cup_config.withdraw = {.20, .05};
     config.state_max_age = 5;
     for (const std::string name : {"left", "right"}) {
       ArmConfig arm;

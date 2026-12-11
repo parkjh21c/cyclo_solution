@@ -93,7 +93,6 @@ std::string ApproachConfig::validate(const std::string & arm) const {
   }
   if (refine_correction_speed > .2 * kMenuCapOverride ||
       refine_correction_acceleration > .15 * kMenuCapOverride ||
-      withdraw.velocity > .2 * kMenuCapOverride || withdraw.acceleration > .15 * kMenuCapOverride ||
       refine_lower_distance > .03 || refine_clearance - refine_lower_distance < .015 ||
       !std::isfinite(refine_gripper_open) || refine_gripper_open < 0 || refine_gripper_open > .8) {
     return "Invalid refinement release or speed settings";
@@ -230,7 +229,6 @@ ApproachConfig load_approach_config(rclcpp::Node & node, const SpeedConfig & spe
   const auto gripper = speeds.resolve("approach.gripper");
   c.gripper_scale = gripper.velocity;
   c.gripper_acceleration = gripper.acceleration;
-  c.withdraw = speeds.resolve("approach.withdraw");
   c.view_line = speeds.resolve("approach.view_line");
   c.view_travel = speeds.resolve("approach.view_travel");
   return c;

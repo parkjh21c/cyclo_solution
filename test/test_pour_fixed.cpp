@@ -235,7 +235,8 @@ TEST(PourFixedTrajectory, IgnoresStoredSettingsThatDoNotShapeTheSweep) {
       {"speeds.pour.above.velocity", "0.4"}, {"speeds.override", "1.8"},
       {"speeds.approach.withdraw.velocity", "0.2"}, {"speeds.cup_pick.ptp.velocity", "0.35"},
       {"pour.shift", "-0.12"}, {"pour.clearance", "0.115"}, {"pour.design_angle_deg", "130.0"},
-      {"pour.hold_duration", "2.0"}, {"pour.sweep_enabled", "true"}};
+      {"pour.hold_duration", "2.0"}, {"pour.sweep_enabled", "true"},
+      {"speeds.pour.round_trip_lower_raise.velocity", "0.08"}};
   const std::map<std::string, std::string> live{{"pour.angle_deg", "125.0"},
       {"speeds.pour.above.velocity", "0.4"}, {"speeds.override", "1.8"},
       {"speeds.cup_pick.ptp.velocity", "0.5"}, {"pour.shift", "-0.05"}};

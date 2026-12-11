@@ -150,7 +150,7 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   }
   std::vector<double> start_joints, other_joints;
   if (!read_joints(arm, start_joints, reason)) return std::nullopt;
-  if (pour_.sweep_enabled && pour_.sweep_continuous_return &&
+  if (pour_.sweep_continuous_return &&
       !read_joints(other_arm(arm), other_joints, reason)) {
     return std::nullopt;
   }
@@ -166,54 +166,7 @@ std::optional<CupPourMotion::Parts> CupPourMotion::build(
   back.timeout = 60;
   Parts parts;
   parts.basket = *basket;
-  if (pour_.sweep_enabled) {
-    if (!build_sweep(arm, tcp->pose, back, other_joints, parts, reason)) return std::nullopt;
-    return parts;
-  }
-  const auto plan = plan_pour(tcp->pose, basket->pose, config_.cup_height, pour_, reason);
-  if (!plan) return std::nullopt;
-  const auto & frame = robot_.planning_frame;
-  std::vector<Step> before = {lin("pour_above", arm, frame, plan->above,
-      pour_.ptp_speed, pour_.ptp_acceleration, "pose")};
-  if (plan->raise > 0) {
-    before.push_back(lin("pour_lower", arm, frame, plan->lowered, pour_.lin_speed, pour_.lin_acceleration));
-  }
-  parts.before = part(arm, before);
-  parts.angles.push_back(pour_.angle_deg);
-  parts.tilts.push_back(part(arm, {lin("pour_tilt", arm, frame, plan->tilted,
-      pour_.tilt_speed, pour_.tilt_acceleration)}));
-  for (size_t i = 0; i < plan->fallbacks.size(); ++i) {
-    parts.angles.push_back(pour_.fallback_angles_deg[i]);
-    parts.tilts.push_back(
-        part(arm, {lin("pour_tilt", arm, frame, plan->fallbacks[i],
-            pour_.tilt_speed, pour_.tilt_acceleration)}));
-  }
-  Step hold;
-  hold.name = "pour_hold";
-  hold.type = "wait";
-  hold.arm = arm;
-  hold.duration = pour_.hold_duration;
-  hold.timeout = pour_.hold_duration + 5;
-  parts.hold = hold;
-  parts.untilt = lin("pour_untilt", arm, frame, plan->lowered,
-      pour_.tilt_speed, pour_.tilt_acceleration);
-  std::vector<Step> after;
-  if (plan->raise > 0) {
-    after.push_back(lin("pour_raise", arm, frame, plan->above, pour_.lin_speed, pour_.lin_acceleration));
-  }
-  after.push_back(back);
-  parts.after = part(arm, after);
-  for (const auto * sequence : {&parts.before, &parts.after}) {
-    reason = validate_motion_sequence(*sequence, robot_);
-    if (!reason.empty()) return std::nullopt;
-  }
-  for (const auto & tilt : parts.tilts) {
-    auto round_trip = tilt;
-    round_trip.steps.push_back(parts.hold);
-    round_trip.steps.push_back(parts.untilt);
-    reason = validate_motion_sequence(round_trip, robot_);
-    if (!reason.empty()) return std::nullopt;
-  }
+  if (!build_sweep(arm, tcp->pose, back, other_joints, parts, reason)) return std::nullopt;
   return parts;
 }
 
@@ -655,16 +608,6 @@ void CupPourMotion::finish_sweep() {
   phase("CUP_POUR_COMPLETE");
 }
 
-bool CupPourMotion::run_round_trip() {
-  phase(parts_.tilts[tilt_].steps.front().name);
-  if (executor_.start_round_trip(parts_.tilts[tilt_].steps.front(), parts_.hold, parts_.untilt)) {
-    return true;
-  }
-  const auto outcome = executor_.result();
-  fail(outcome.code.empty() ? "COMMAND_REJECTED" : outcome.code, retries_ + outcome.detail);
-  return false;
-}
-
 void CupPourMotion::finish_cancelled() {
   result_.state = "CANCELLED";
   result_.code = "CANCELLED";
@@ -676,7 +619,7 @@ void CupPourMotion::cancel() {
     return;
   }
   result_.state = "CANCELLING";
-  if (stage_ == Stage::Tilt || stage_ == Stage::Chain || stage_ == Stage::Fixed) {
+  if (stage_ == Stage::Chain || stage_ == Stage::Fixed) {
     executor_.cancel();
   } else if (sequence_.running()) {
     sequence_.cancel();
@@ -697,10 +640,8 @@ void CupPourMotion::tick_pour() {
     return;
   }
   if (!execute_) {
-    // Preview: report the tilt (sweep: end) pose as the target; nothing moves.
-    const bool sweep = !parts_.chains.empty();
-    const auto & target =
-        sweep ? parts_.chains.front().back().target : parts_.tilts.front().steps.front().target;
+    // Preview: report the sweep end pose as the target; nothing moves.
+    const auto & target = parts_.chains.front().back().target;
     approach_target_.header.frame_id = robot_.planning_frame;
     approach_target_.pose.position.x = target[0];
     approach_target_.pose.position.y = target[1];
@@ -711,14 +652,12 @@ void CupPourMotion::tick_pour() {
     approach_target_.pose.orientation.w = target[6];
     result_.state = "SUCCEEDED";
     result_.sequence_completed = true;
-    result_.detail = sweep ? "Cup pour preview from the measured basket; nothing moved; "
-                             "target_pose is the sweep end TCP pose"
-                           : "Cup pour preview from the measured basket; nothing moved; "
-                             "target_pose is the tilted TCP pose";
+    result_.detail = "Cup pour preview from the measured basket; nothing moved; "
+                     "target_pose is the sweep end TCP pose";
     return;
   }
   if (stage_ == Stage::Idle) {
-    if (fixed_node_ && arm_ == "right" && pour_.sweep_enabled &&
+    if (fixed_node_ && arm_ == "right" &&
         fixed_node_->get_parameter("pour_fixed.enabled").as_bool()) {
       auto reason = fixed_load_error_;
       if ((!fixed_ || !start_fixed(reason)) && running()) fallback_fixed(reason);
@@ -733,50 +672,6 @@ void CupPourMotion::tick_pour() {
   }
   if (stage_ == Stage::Chain) {
     tick_chain();
-    return;
-  }
-  if (stage_ == Stage::Tilt) {
-    executor_.tick();
-    const auto outcome = executor_.result();
-    if (!outcome.last_completed_step.empty()) {
-      result_.last_completed_step = outcome.last_completed_step;
-    }
-    if (!outcome.phase.empty()) {
-      context_.set_phase(outcome.phase, result_.last_completed_step);
-    }
-    result_.detail = outcome.detail;
-    if (outcome.state == ExecutionState::Running || outcome.state == ExecutionState::Cancelling) {
-      return;
-    }
-    if (outcome.state == ExecutionState::StopUnconfirmed) {
-      fail(outcome.code, retries_ + outcome.detail);
-      return;
-    }
-    if (outcome.state == ExecutionState::Cancelled) {
-      finish_cancelled();
-      return;
-    }
-    if (outcome.state != ExecutionState::Succeeded) {
-      std::string reason;
-      if (result_.state != "CANCELLING" && outcome.state == ExecutionState::Failed &&
-          outcome.retryable_before_motion && tilt_ + 1 < parts_.tilts.size() &&
-          context_.ready(reason) && arm_unmoved()) {
-        std::ostringstream note;
-        note << parts_.angles[tilt_] << " deg failed (" << outcome.detail << "); ";
-        retries_ += note.str();
-        ++tilt_;
-        run_round_trip();
-        return;
-      }
-      fail(outcome.code.empty() ? "EXECUTION_FAILED" : outcome.code, retries_ + outcome.detail);
-      return;
-    }
-    if (result_.state == "CANCELLING") {
-      finish_cancelled();
-      return;
-    }
-    stage_ = Stage::After;
-    run(parts_.after);
     return;
   }
   sequence_.tick();
@@ -832,27 +727,10 @@ void CupPourMotion::tick_pour() {
   }
   if (stage_ == Stage::Before) {
     remember_joints();
-    if (!parts_.chains.empty()) {
-      stage_ = Stage::Chain;
-      run_chain(parts_.chains[tilt_]);
-      return;
-    }
-    stage_ = Stage::Tilt;
-    run_round_trip();
+    stage_ = Stage::Chain;
+    run_chain(parts_.chains[tilt_]);
     return;
   }
-  if (!parts_.chains.empty()) {
-    finish_sweep();
-    return;
-  }
-  std::ostringstream detail;
-  detail << arm_ << " hand poured at " << parts_.angles[tilt_]
-         << " deg and returned holding the cup; not sensor-verified";
-  if (!retries_.empty()) detail << "; " << retries_;
-  at_observation_pose_ = true;
-  result_.state = "SUCCEEDED";
-  result_.sequence_completed = true;
-  result_.detail = detail.str();
-  phase("CUP_POUR_COMPLETE");
+  finish_sweep();
 }
 } // namespace demo_1f

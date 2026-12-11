@@ -28,7 +28,6 @@ handover_demo:
     # Sweep pour: tilt high, lower to the start angle, LIN right while tilting to angle_deg,
     # hold, lift while standing up, return.
     pour:
-      sweep_enabled: true     # false: round trip (last group).
       # Angles (0 = mouth up)
       angle_deg: 125.0        # sweep end tilt.
       fallback_angles_deg: [115.0, 100.0]
@@ -60,12 +59,6 @@ handover_demo:
       sweep_rise_line_tolerance: 0.005 # Continuous return: rise TCP line tolerance.
       sweep_lift: 0.10        # Least lift while standing the cup up (a direct return drags it through
                               # the basket). Actual lift is max(this, end raise ~0.083).
-      # Round trip only (sweep_enabled: false)
-      design_angle_deg: 130.0 # Tilt at which the lip sits over the target.
-      shift: -0.12            # Lip 12 cm right of the basket center (negative = against direction);
-                              # contents land left of the lip. -0.12 is the clamp limit at yaw ~90.
-      clearance: 0.115        # Lip above the wall top; cup bottom 32 mm over the wall (0.05 hit a wall).
-      hold_duration: 2.0
     motion_sequences:
       initial_pose:
         steps: [open_left, open_right, observe_robot]

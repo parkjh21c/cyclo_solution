@@ -13,23 +13,17 @@ struct PourConfig {
   double angle_deg{130};        // Tilt commanded.
   // Smaller tilts tried in order when a tilt fails to plan before moving (wrist joint limits).
   std::vector<double> fallback_angles_deg{115, 100};
-  double design_angle_deg{130}; // Tilt at which the lip sits over the target.
   double hand_yaw_deg{-90};     // Hand turn about the upright cup axis before the pour.
   double direction_deg{90};     // Lip direction in base_link; 90 = +y = right to left.
-  double shift{-.05};           // Lip target along the direction from the basket center.
-  double clearance{.09};        // Lip above the wall top at the design angle; .09 keeps the
-                                // whole cup above the walls, so no lowering into the basket.
   double approach_margin{.03};  // Upright cup bottom above the wall top while moving over.
   double wall_height{.08};      // Basket wall top above the measured basket pose.
   double lip_radius{.043};      // Real cup radius at the rim.
   double axis_behind_tcp{.04};  // Cup axis behind the TCP along the hand heading.
   double grasp_height{.12};     // TCP above the cup bottom.
-  double hold_duration{2.0};
   double hold_tolerance{.02};   // TCP distance from the transfer hold pose allowed at start.
   double inner_length{.295}, inner_width{.21}; // Basket inside at the rim (ffw_grasp task).
   double inner_margin{.03};     // Lip target kept this far inside the rim, any basket yaw.
-  // Sweep mode: tilt to the start angle, then follow the lip targets while tilting to angle_deg.
-  bool sweep_enabled{false};
+  // Sweep: tilt to the start angle, then follow the lip targets while tilting to angle_deg.
   double sweep_start_angle_deg{100};
   double sweep_high_angle_deg{85}; // Fast tilt up high, below the angle that spills.
   double sweep_start_shift{0};     // Start lip target along the direction from the basket center.
@@ -46,7 +40,6 @@ struct PourConfig {
   // Loaded from speeds.yaml.
   double ptp_speed{}, ptp_acceleration{}; // pour_above
   MotionScale return_scale;
-  double lin_speed{}, lin_acceleration{}; // Round-trip lowering and raising.
   double tilt_speed{}, tilt_acceleration{};
   double sweep_speed{}, sweep_acceleration{};
   double sweep_tilt_speed{}, sweep_tilt_acceleration{}; // pour_tilt and PTP pour_lift_mid.
@@ -54,22 +47,6 @@ struct PourConfig {
 };
 
 PourConfig load_pour_config(rclcpp::Node & node, const SpeedConfig & speeds);
-
-struct PourPlan {
-  geometry_msgs::msg::Pose above, lowered, tilted; // above == lowered when no raise is needed
-  std::vector<geometry_msgs::msg::Pose> fallbacks; // Tilted poses for fallback_angles_deg.
-  geometry_msgs::msg::Point lip;                   // Lip target at the design angle.
-  double raise{0};
-  bool clamped{false}; // The shifted lip target was pulled inside the basket rim.
-};
-
-// TCP poses for a cup held upright at tcp; basket is the measured outer bottom center with
-// x along its long side (wrist_basket_init).
-std::optional<PourPlan> plan_pour(const geometry_msgs::msg::Pose & tcp,
-    const geometry_msgs::msg::Pose & basket,
-    double cup_height,
-    const PourConfig & config,
-    std::string & reason);
 
 struct PourSweepPlan {
   geometry_msgs::msg::Pose above, lowered, tilted; // Start TCP: raised, upright, at the start angle.
@@ -88,7 +65,8 @@ struct PourSweepPlan {
   bool start_clamped{false}, end_clamped{false};
 };
 
-// Sweep-mode poses from the same inputs as plan_pour; design_angle_deg is not used.
+// TCP poses for a cup held upright at tcp; basket is the measured outer bottom center with
+// x along its long side (wrist_basket_init).
 std::optional<PourSweepPlan> plan_pour_sweep(const geometry_msgs::msg::Pose & tcp,
     const geometry_msgs::msg::Pose & basket,
     double cup_height,

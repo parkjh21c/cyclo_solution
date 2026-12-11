@@ -438,10 +438,13 @@ bool pour_setting(const std::string & name) {
       "approach.cup_height", "arms.left.group", "arms.left.joints", "arms.left.tcp",
       "arms.left.gripper_joint", "arms.right.group", "arms.right.joints", "arms.right.tcp",
       "arms.right.gripper_joint", "speeds.override"};
-  // Replay runs only in sweep mode: the switch and the round-trip-only values never shape it.
-  static const std::set<std::string> unused_pour = {"pour.sweep_enabled", "pour.design_angle_deg",
-      "pour.shift", "pour.clearance", "pour.hold_duration"};
-  if (name.rfind("pour.", 0) == 0) return !unused_pour.count(name);
+  // Removed round-trip settings: older files still store them, but they never shaped the sweep.
+  static const std::set<std::string> removed = {"pour.sweep_enabled", "pour.design_angle_deg",
+      "pour.shift", "pour.clearance", "pour.hold_duration",
+      "speeds.pour.round_trip_lower_raise.velocity",
+      "speeds.pour.round_trip_lower_raise.acceleration"};
+  if (removed.count(name)) return false;
+  if (name.rfind("pour.", 0) == 0) return true;
   return name.rfind("speeds.pour.", 0) == 0 ||
          name.rfind("robot_description_planning.joint_limits.", 0) == 0 || keys.count(name);
 }
