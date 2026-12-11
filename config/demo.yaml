@@ -25,43 +25,47 @@ handover_demo:
         look_middle: [PICK_CUP/PICK_TO_HANDOVER]
     # /pour_cup: targets from the latest /demo/basket_pose (wrist_basket_init), right-hand hold.
     # Any pour.* change: regenerate config/pour_fixed_trajectory.yaml (a mismatch plans live).
+    # Sweep pour: tilt high, lower to the start angle, LIN right while tilting to angle_deg,
+    # hold, lift while standing up, return.
     pour:
-      angle_deg: 125.0        # Tilt commanded (cup mouth up = 0); sweep end tilt.
-      fallback_angles_deg: [115.0, 100.0] # Tried in order when a tilt fails to plan before moving
-                              # (wrist joint 6 limit at some basket spots); 90 or more.
-      design_angle_deg: 130.0 # Tilt at which the lip sits over the target.
+      sweep_enabled: true     # false: round trip (last group).
+      # Angles (0 = mouth up)
+      angle_deg: 125.0        # sweep end tilt.
+      fallback_angles_deg: [115.0, 100.0]
+      sweep_start_angle_deg: 95.0 # Tilt at the start lip target
+      sweep_high_angle_deg: 85.0 # Tilt high first, then lower onto the start
+      # Cup and hand
       hand_yaw_deg: -90.0     # Hand turned about the cup axis; -90 points the right hand forward.
       direction_deg: 90.0     # Lip toward +y: pours right to left.
-      shift: -0.12            # Lip 12 cm right of the basket center (negative = against direction);
-                              # contents land left of the lip. -0.12 is the clamp limit at yaw ~90.
-      clearance: 0.115        # Lip above the wall top; cup bottom 32 mm over the wall (0.05 hit a wall).
-      approach_margin: 0.03   # Upright cup bottom above the wall top while moving over.
-      wall_height: 0.04       # Wall top above the measured basket pose
-      lip_radius: 0.0425       # Real cup radius at the rim.
       axis_behind_tcp: 0.04   # Cup axis behind the right TCP at the transfer hold.
       grasp_height: 0.124     # Right TCP above the cup bottom at the transfer hold.
-      hold_duration: 2.0
+      lip_radius: 0.0425       # Real cup radius at the rim.
       hold_tolerance: 0.02    # Right TCP distance from the transfer hold allowed at start.
+      # Basket
+      wall_height: 0.04       # Wall top above the measured basket pose
       inner_length: 0.300     # Basket inside at the rim (ffw_grasp basket_inner_top).
       inner_width: 0.220
       inner_margin: 0.03      # Lip target kept this far inside the rim for any basket yaw.
-      # Sweep pour: tilt high, lower to the start angle, LIN right while tilting to angle_deg,
-      # hold, lift while standing up, return. false = the round trip above (shift, design angle, hold_duration).
-      sweep_enabled: true
-      sweep_start_angle_deg: 95.0 # Tilt at the start lip target; angle_deg/fallbacks are end tilts.
-      sweep_high_angle_deg: 85.0 # Tilt high first, then lower onto the start (straight down hit the basket floor).
-      sweep_start_shift: -0.03 # Start lip target right of the basket center (+y = robot left);
-                              # further left, the lowering cup touched the cells.
-      sweep_end_shift: -0.11  # End lip target (negative = robot right); -0.12 grazed the basket at the lift.
-      sweep_hold: 1.0         # Pause at the sweep end before the lift and return.
-      sweep_lift: 0.10        # Least lift while standing the cup up (a direct return drags it through
-                              # the basket). Actual lift is max(this, end raise ~0.083).
+      # Sweep path
+      sweep_start_shift: -0.03 # Start lip target right of the basket center (+y = robot left)
+      sweep_end_shift: -0.11  # End lip target (- => robot right)
       sweep_clearance: 0.025  # Lip above the wall top; pour_lower brings the tilted lip down to it.
+      approach_margin: 0.03   # Upright cup bottom above the wall top while moving over.
+      sweep_hold: 1.0         # Pause at the sweep end before the lift and return.
+      # Return
       sweep_continuous_return: true # Tilted rise + one joint line home; on failure lift_mid/lift/return.
       sweep_rise: 0.11        # Continuous return: rise height (0.10 came 6 mm nearer the basket).
-      sweep_rise_untilt: 0.4  # Continuous return: share of the untilt done during the rise.
       sweep_rise_inward: 0.06 # Continuous return: horizontal move toward the start target.
+      sweep_rise_untilt: 0.4  # Continuous return: share of the untilt done during the rise.
       sweep_rise_line_tolerance: 0.005 # Continuous return: rise TCP line tolerance.
+      sweep_lift: 0.10        # Least lift while standing the cup up (a direct return drags it through
+                              # the basket). Actual lift is max(this, end raise ~0.083).
+      # Round trip only (sweep_enabled: false)
+      design_angle_deg: 130.0 # Tilt at which the lip sits over the target.
+      shift: -0.12            # Lip 12 cm right of the basket center (negative = against direction);
+                              # contents land left of the lip. -0.12 is the clamp limit at yaw ~90.
+      clearance: 0.115        # Lip above the wall top; cup bottom 32 mm over the wall (0.05 hit a wall).
+      hold_duration: 2.0
     motion_sequences:
       initial_pose:
         steps: [open_left, open_right, observe_robot]
