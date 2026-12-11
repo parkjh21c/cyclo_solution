@@ -215,17 +215,37 @@ TEST(PourFixedTrajectory, ReplacesOnlyConstantColumnsAndClearsTheirDerivatives) 
 }
 
 TEST(PourFixedTrajectory, ReportsOnlyStoredSettingsAndLimitsTheMismatchList) {
-  const std::map<std::string, std::string> stored{{"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "4"}};
+  const std::map<std::string, std::string> stored{
+      {"pour.a", "1"}, {"pour.b", "2"}, {"pour.c", "3"}, {"pour.d", "4"}};
   auto live = stored;
-  live["extra"] = "ignored";
+  live["pour.extra"] = "ignored";
   EXPECT_TRUE(settings_mismatch(stored, live).empty());
-  live = {{"a", "10"}};
+  live = {{"pour.a", "10"}};
   const auto reason = settings_mismatch(stored, live);
-  EXPECT_NE(reason.find("a (stored=1, live=10)"), std::string::npos);
-  EXPECT_NE(reason.find("b (stored=2, live=<missing>)"), std::string::npos);
-  EXPECT_NE(reason.find("c (stored=3, live=<missing>)"), std::string::npos);
-  EXPECT_EQ(reason.find("d (stored="), std::string::npos);
+  EXPECT_NE(reason.find("pour.a (stored=1, live=10)"), std::string::npos);
+  EXPECT_NE(reason.find("pour.b (stored=2, live=<missing>)"), std::string::npos);
+  EXPECT_NE(reason.find("pour.c (stored=3, live=<missing>)"), std::string::npos);
+  EXPECT_EQ(reason.find("pour.d (stored="), std::string::npos);
   EXPECT_NE(reason.find("4 mismatches total"), std::string::npos);
+}
+
+TEST(PourFixedTrajectory, IgnoresStoredSettingsThatDoNotShapeTheSweep) {
+  // An older file stored every speeds.* and pour.* value.
+  const std::map<std::string, std::string> stored{{"pour.angle_deg", "125.0"},
+      {"speeds.pour.above.velocity", "0.4"}, {"speeds.override", "1.8"},
+      {"speeds.approach.withdraw.velocity", "0.2"}, {"speeds.cup_pick.ptp.velocity", "0.35"},
+      {"pour.shift", "-0.12"}, {"pour.clearance", "0.115"}, {"pour.design_angle_deg", "130.0"},
+      {"pour.hold_duration", "2.0"}, {"pour.sweep_enabled", "true"}};
+  const std::map<std::string, std::string> live{{"pour.angle_deg", "125.0"},
+      {"speeds.pour.above.velocity", "0.4"}, {"speeds.override", "1.8"},
+      {"speeds.cup_pick.ptp.velocity", "0.5"}, {"pour.shift", "-0.05"}};
+  EXPECT_TRUE(settings_mismatch(stored, live).empty()) << settings_mismatch(stored, live);
+  auto changed = live;
+  changed["speeds.override"] = "1.4";
+  EXPECT_NE(settings_mismatch(stored, changed).find("speeds.override"), std::string::npos);
+  changed = live;
+  changed["speeds.pour.above.velocity"] = "0.3";
+  EXPECT_NE(settings_mismatch(stored, changed).find("speeds.pour.above.velocity"), std::string::npos);
 }
 
 TEST(PourFixedTrajectory, RejectsMalformedParameterRows) {
@@ -262,8 +282,17 @@ TEST(PourFixedTrajectory, SnapshotsSettingsThatAffectThePath) {
       rclcpp::Parameter("path_simplification_tolerance", .001),
       rclcpp::Parameter("robot_description_planning.joint_limits.joint.max_jerk", 9.0),
       rclcpp::Parameter("approach.cup_height", .081), rclcpp::Parameter("use_sim_time", true),
-      rclcpp::Parameter("approach.refine_observe", true), rclcpp::Parameter("pour_fixed.start", true)});
-  EXPECT_EQ(snapshot.size(), 7u);
+      rclcpp::Parameter("approach.refine_observe", true), rclcpp::Parameter("pour_fixed.start", true),
+      rclcpp::Parameter("speeds.pour.above.velocity", .4),
+      rclcpp::Parameter("speeds.approach.travel.velocity", .4),
+      rclcpp::Parameter("speeds.default.velocity", .15), rclcpp::Parameter("pour.shift", -.12),
+      rclcpp::Parameter("pour.sweep_enabled", true)});
+  EXPECT_EQ(snapshot.size(), 8u);
+  EXPECT_EQ(snapshot.at("speeds.pour.above.velocity"), "0.4");
+  EXPECT_EQ(snapshot.count("speeds.approach.travel.velocity"), 0u);
+  EXPECT_EQ(snapshot.count("speeds.default.velocity"), 0u);
+  EXPECT_EQ(snapshot.count("pour.shift"), 0u);
+  EXPECT_EQ(snapshot.count("pour.sweep_enabled"), 0u);
   EXPECT_EQ(snapshot.at("pour.angle_deg"), "125.0");
   EXPECT_EQ(snapshot.at("speeds.override"), "false");
   EXPECT_EQ(snapshot.at("smooth_motion"), "true");

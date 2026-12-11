@@ -430,11 +430,28 @@ void replace_constant_joints(JointTrajectory & trajectory, const std::map<std::s
   }
 }
 
+bool pour_setting(const std::string & name) {
+  static const std::set<std::string> keys = {"smooth_motion", "path_simplification_tolerance",
+      "trajectory_sample_period", "continuous_start_tolerance", "collision_check_step",
+      "planning_frame", "planning_pipeline", "planning_time", "ompl_planning_attempts",
+      "pose_position_tolerance", "pose_orientation_tolerance", "coordinated_group",
+      "approach.cup_height", "arms.left.group", "arms.left.joints", "arms.left.tcp",
+      "arms.left.gripper_joint", "arms.right.group", "arms.right.joints", "arms.right.tcp",
+      "arms.right.gripper_joint", "speeds.override"};
+  // Replay runs only in sweep mode: the switch and the round-trip-only values never shape it.
+  static const std::set<std::string> unused_pour = {"pour.sweep_enabled", "pour.design_angle_deg",
+      "pour.shift", "pour.clearance", "pour.hold_duration"};
+  if (name.rfind("pour.", 0) == 0) return !unused_pour.count(name);
+  return name.rfind("speeds.pour.", 0) == 0 ||
+         name.rfind("robot_description_planning.joint_limits.", 0) == 0 || keys.count(name);
+}
+
 std::string settings_mismatch(const std::map<std::string, std::string> & stored,
     const std::map<std::string, std::string> & live) {
   size_t mismatches = 0;
   std::ostringstream reason;
   for (const auto & [name, expected] : stored) {
+    if (!pour_setting(name)) continue; // Older files also stored unrelated settings.
     const auto current = live.find(name);
     if (current != live.end() && current->second == expected) continue;
     if (++mismatches <= 3) {
@@ -448,18 +465,10 @@ std::string settings_mismatch(const std::map<std::string, std::string> & stored,
 
 std::map<std::string, std::string> settings_snapshot(
     const std::vector<rclcpp::Parameter> & parameters) {
-  const std::set<std::string> keys = {"smooth_motion", "path_simplification_tolerance",
-      "trajectory_sample_period", "continuous_start_tolerance", "collision_check_step",
-      "planning_frame", "planning_pipeline", "planning_time", "ompl_planning_attempts",
-      "pose_position_tolerance", "pose_orientation_tolerance", "coordinated_group",
-      "approach.cup_height", "arms.left.group", "arms.left.joints", "arms.left.tcp",
-      "arms.left.gripper_joint", "arms.right.group", "arms.right.joints", "arms.right.tcp",
-      "arms.right.gripper_joint"};
   std::map<std::string, std::string> settings;
   for (const auto & parameter : parameters) {
     const auto & name = parameter.get_name();
-    if (name.rfind("pour.", 0) != 0 && name.rfind("speeds.", 0) != 0 &&
-        name.rfind("robot_description_planning.joint_limits.", 0) != 0 && !keys.count(name)) continue;
+    if (!pour_setting(name)) continue;
     std::ostringstream value;
     value.imbue(std::locale::classic());
     write_yaml_value(value, parameter);
